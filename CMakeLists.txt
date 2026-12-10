@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.20)
+project(finch LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_library(finch_core
+  src/hello.cc
+  src/document/txt_reader.cc
+  src/io/file_read.cc
+)
+target_include_directories(finch_core PUBLIC include)
+target_compile_options(finch_core PRIVATE -Wall -Wextra -Wpedantic)
+
+enable_testing()
+add_executable(test_hello tests/test_hello.cc)
+target_link_libraries(test_hello PRIVATE finch_core)
+add_test(NAME hello COMMAND test_hello)
+
+# 添加一个测试:模块名 + 测试名,对应 tests/<模块>/test_<名>.cc
+function(finch_add_test module name)
+  set(target test_${module}_${name})
+  add_executable(${target} tests/${module}/test_${name}.cc)
+  target_link_libraries(${target} PRIVATE finch_core)
+  target_include_directories(${target} PRIVATE tests)  # 让测试能 #include "support/check.hpp"
+  add_test(NAME ${module}.${name} COMMAND ${target})
+  set_tests_properties(${module}.${name} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endfunction()
+
+finch_add_test(base document_id)
+finch_add_test(document document)
+finch_add_test(document txt_reader)
+finch_add_test(io file_read)
+
