@@ -14,6 +14,7 @@ add_library(finch_core
   src/hello.cc
   src/document/txt_reader.cc
   src/io/file_read.cc
+  src/document/corpus.cc
 )
 target_include_directories(finch_core PUBLIC include)
 target_compile_options(finch_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -38,4 +39,5 @@ finch_add_test(base document_id)
 finch_add_test(document document)
 finch_add_test(document txt_reader)
 finch_add_test(io file_read)
+finch_add_test(document corpus)
 
