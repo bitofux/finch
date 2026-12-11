@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
-project(finch LANGUAGES CXX)
+project(finch LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSION OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +13,8 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+include(cmake/Dependencies.cmake)
 
 add_library(finch_core
   src/hello.cc
@@ -40,4 +46,5 @@ finch_add_test(document document)
 finch_add_test(document txt_reader)
 finch_add_test(io file_read)
 finch_add_test(document corpus)
-
+finch_add_test(document lexbor)
+target_link_libraries(test_document_lexbor PRIVATE finch_lexbor)
