@@ -19,10 +19,13 @@ include(cmake/Dependencies.cmake)
 add_library(finch_core
   src/hello.cc
   src/document/txt_reader.cc
-  src/io/file_read.cc
   src/document/corpus.cc
+  src/document/html_document.cc
+  src/document/html_dom.cc
+  src/io/file_read.cc
 )
 target_include_directories(finch_core PUBLIC include)
+target_link_libraries(finch_core PUBLIC finch_lexbor)
 target_compile_options(finch_core PRIVATE -Wall -Wextra -Wpedantic)
 
 enable_testing()
@@ -47,4 +50,5 @@ finch_add_test(document txt_reader)
 finch_add_test(io file_read)
 finch_add_test(document corpus)
 finch_add_test(document lexbor)
-target_link_libraries(test_document_lexbor PRIVATE finch_lexbor)
+finch_add_test(document html_document)
+finch_add_test(document html_dom)

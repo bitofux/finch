@@ -1,0 +1,4 @@
+CompileFlags:
+  CompilationDatabase: build
+  Add:
+    - "-I/home/parallels/finch/build/_deps/lexbor-src/source"

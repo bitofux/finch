@@ -1,0 +1,98 @@
+/*
+ * PROJECT : FINCH
+ * FILE    : test_html_dom.cc
+ * AUTHOR  : bitofux
+ * DATE    : 2026-12-13
+ * BRIEF   : 
+ */
+#include "support/check.hpp"
+
+#include <finch/document/html_document.hpp>
+#include <finch/document/html_dom.hpp>
+
+using finch::document::parse_html_document;
+using finch::document::html_document_root;
+using finch::document::tag_is;
+using finch::document::element_attribute;
+using finch::document::collect;
+
+int main() {
+    auto page = parse_html_document("<html><head><title>T</title></head>"
+                                    "<body><div class='body' role='main'>"
+                                    "<h1 id='first'>Hi</h1><p>one</p><p>two</p>"
+                                    "</div><nav>x</nav></body></html>");
+    CHECK(page.document != nullptr);
+
+    auto *root = html_document_root(page.document.get());
+    CHECK(root != nullptr);
+
+    CHECK(tag_is(root, LXB_TAG_HTML));
+
+    auto bodies = collect(
+        root,
+        [](lxb_dom_node_t *n) {
+            return tag_is(n, LXB_TAG_BODY);
+        },
+        1);
+    CHECK(bodies.size() == 1);
+
+    auto mains = collect(
+        root,
+        [](lxb_dom_node_t *n) {
+            return element_attribute(n, "role") == "main";
+        },
+        1);
+    CHECK(mains.size() == 1);
+    CHECK(element_attribute(mains.front(), "class") == "body");
+
+    auto h1s = collect(
+        mains.front(),
+        [](lxb_dom_node_t *n) {
+            return tag_is(n, LXB_TAG_H1);
+        },
+        1);
+    CHECK(h1s.size() == 1);
+    CHECK(element_attribute(h1s.front(), "id") == "first");
+    CHECK(element_attribute(h1s.front(), "missing").empty());
+
+    auto ps = collect(
+        root,
+        [](lxb_dom_node_t *n) {
+            return tag_is(n, LXB_TAG_P);
+        },
+        1);
+    CHECK(ps.size() > 1);
+
+    auto navs = collect(
+        root,
+        [](lxb_dom_node_t *n) {
+            return tag_is(n, LXB_TAG_NAV);
+        },
+        1);
+    CHECK(navs.size() == 1);
+
+    // 正文区选择:唯一 role=main 命中
+    {
+        const char *region = nullptr;
+        auto *selected = finch::document::select_content_region(root, &region);
+        CHECK(selected != nullptr);
+        CHECK(std::string_view{region} == "[role=main]");
+        // 选出的节点就是 div[role=main]
+        CHECK(finch::document::element_attribute(selected, "class") == "body");
+    }
+
+    // 无任何唯一候选时返回空
+    {
+        auto bare = parse_html_document("<html><body>x</body></html>");
+        CHECK(bare.document != nullptr);
+        auto *bare_root = html_document_root(bare.document.get());
+        const char *region = nullptr;
+        // body 唯一,应命中 body
+        auto *selected = finch::document::select_content_region(bare_root, &region);
+        CHECK(selected != nullptr);
+        CHECK(std::string_view{region} == "body");
+    }
+
+    std::cout << "ok\n";
+    return 0;
+}
