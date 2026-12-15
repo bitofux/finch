@@ -93,6 +93,27 @@ int main() {
         CHECK(std::string_view{region} == "body");
     }
 
+    // 排除元素与正文抽取
+    {
+        auto rich = parse_html_document("<html><body><div role='main'>"
+                                        "<script>var x=1;</script><p>First</p>"
+                                        "<div class='toc'>ignored</div>"
+                                        "<p>Second <b>bold</b></p>"
+                                        "<table><tr><td>a</td><td>b</td></tr></table>"
+                                        "</div></body></html>");
+        CHECK(rich.document != nullptr);
+        auto *r = html_document_root(rich.document.get());
+        const char *region_name = nullptr;
+        auto *region = finch::document::select_content_region(r, &region_name);
+        CHECK(region != nullptr);
+        auto text = finch::document::extract_text(region, 1 << 20);
+        CHECK(text.find("var x=1") == std::string::npos); // script 被排除
+        CHECK(text.find("ignored") == std::string::npos); // class=toc 被排除
+        CHECK(text.find("First") != std::string::npos);
+        CHECK(text.find("Second bold") != std::string::npos); // 行内标签不粘连
+        CHECK(text.find("a\nb") == std::string::npos);        // td 之间有换行分隔
+    }
+
     std::cout << "ok\n";
     return 0;
 }

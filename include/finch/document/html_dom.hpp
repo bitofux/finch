@@ -10,6 +10,7 @@
 #define HTML_DOM_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <lexbor/dom/interfaces/node.h>
 #include <string_view>
 #include <vector>
@@ -63,6 +64,20 @@ std::vector<lxb_dom_node_t *> collect(lxb_dom_node_t *root, Match match, std::si
 // 在全树中选择正文区域根节点，按照优先级尝试main / [role=main] / article / body
 // 取第一个恰好一个匹配的候选，成功返回命中元素并写入region_name；四个候选都不唯一返回nullptr
 lxb_dom_node_t *select_content_region(lxb_dom_node_t *root, const char **region_name) noexcept;
+
+/*
+ * 判断元素是否应被排除，不进入正文文本
+ * 排除两类：
+ *  1. script/style/template/noscript/head/title/iframe/object/embed,以及带 hidden 属性的元素
+ *  2. 整页模式下额外的nav/aside/footer/form以及 class 含 headerlink/navheader/navfooter/spirit-nav/toc/sidebar 的元素
+ */
+bool is_excluded(lxb_dom_node_t *node, bool whole_page) noexcept;
+
+/*
+ * 深度优先抽取subtree内的正文文本，遍历文本节点拼接内容，块级元素前后换行、td/th前加空格，避免相邻词粘连
+ * 跳过is_excluded排除的元素子树；max_output_bytes为输出字节上限，超限返回空字符串
+ */
+std::string extract_text(lxb_dom_node_t *subtree, std::uint64_t max_output_bytes) noexcept;
 } // namespace finch::document
 
 #endif // HTML_DOM_HPP
