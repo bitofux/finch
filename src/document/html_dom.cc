@@ -230,4 +230,60 @@ std::string extract_text(lxb_dom_node_t *subtree, std::uint64_t max_output_bytes
     return result;
 }
 
+std::string extract_title(lxb_dom_node_t *region, lxb_dom_node_t *root) noexcept {
+    // 1. 优先提取正文区内第一个<h1>
+    if (region != nullptr) {
+        auto h1s = collect(
+            region,
+            [](lxb_dom_node_t *n) {
+                return tag_is(n, LXB_TAG_H1);
+            },
+            1);
+        if (!h1s.empty()) {
+            // 取 <h1> 子树文字,去掉 Sphinx 锚点等干扰元素
+            std::string text = extract_text(h1s.front(), 4096);
+            if (!text.empty()) {
+                return text;
+            }
+        }
+    }
+
+    // 2. 回退:取 <title> 标签的直接文本子节点
+    if (root != nullptr) {
+        auto titles = collect(
+            root,
+            [](lxb_dom_node_t *n) {
+                return tag_is(n, LXB_TAG_TITLE);
+            },
+            1);
+        if (!titles.empty()) {
+            std::string text;
+            for (lxb_dom_node_t *child = titles.front()->first_child; child != nullptr;
+                child = child->next) {
+                if (child->type == LXB_DOM_NODE_TYPE_TEXT) {
+                    const auto &data = lxb_dom_interface_character_data(child)->data;
+                    text.append(reinterpret_cast<const char *>(data.data), data.length);
+                }
+            }
+            // 折叠空白
+            std::string result;
+            bool pending = false;
+            for (char c : text) {
+                if (std::isspace(static_cast<unsigned char>(c)) != 0) {
+                    pending = !result.empty();
+                } else {
+                    if (pending)
+                        result.push_back(' ');
+                    pending = false;
+                    result.push_back(c);
+                }
+            }
+            if (!result.empty())
+                return result;
+        }
+    }
+
+    return {};
+}
+
 } // namespace finch::document

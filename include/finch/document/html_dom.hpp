@@ -11,7 +11,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <lexbor/dom/interfaces/node.h>
 #include <string_view>
 #include <vector>
 
@@ -78,6 +77,12 @@ bool is_excluded(lxb_dom_node_t *node, bool whole_page) noexcept;
  * 跳过is_excluded排除的元素子树；max_output_bytes为输出字节上限，超限返回空字符串
  */
 std::string extract_text(lxb_dom_node_t *subtree, std::uint64_t max_output_bytes) noexcept;
+
+// 从正文区提取标题；优先提取正文区内第一个 <h1> 的文字；若是没有的话则提取全树第一个 <title>的直接文本子节点
+// 两者都没有的话则返回空字符串，调用方需要负责回退到文件名
+std::string extract_title(lxb_dom_node_t *region /*正文区根节点(select_content_region的结果)*/,
+    lxb_dom_node_t *root /*DOM树根节点，用于回退查询<title>*/) noexcept;
+
 } // namespace finch::document
 
 #endif // HTML_DOM_HPP

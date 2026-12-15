@@ -114,6 +114,38 @@ int main() {
         CHECK(text.find("a\nb") == std::string::npos);        // td 之间有换行分隔
     }
 
+    // 标题优先级、回退与多 h1 行为
+    {
+        const auto title_of = [](std::string_view html) {
+            auto document = parse_html_document(html);
+            CHECK(document.document != nullptr);
+
+            auto *root = html_document_root(document.document.get());
+            CHECK(root != nullptr);
+
+            const char *region_name = nullptr;
+            auto *region = finch::document::select_content_region(root, &region_name);
+            CHECK(region != nullptr);
+
+            return finch::document::extract_title(region, root);
+        };
+
+        CHECK(title_of("<html><head><title>Fallback</title></head>"
+                       "<body><main><h1>Main "
+                       "<a class='headerlink'>#</a> Title</h1></main></body></html>")
+              == "Main Title");
+
+        CHECK(title_of("<html><head><title>  Page   Title  </title></head>"
+                       "<body><main><p>Body</p></main></body></html>")
+              == "Page Title");
+
+        CHECK(title_of("<html><head><title>Fallback</title></head>"
+                       "<body><main><h1>First</h1><h1>Second</h1></main></body></html>")
+              == "First");
+
+        CHECK(title_of("<html><body><main><p>Body</p></main></body></html>").empty());
+    }
+
     std::cout << "ok\n";
     return 0;
 }
