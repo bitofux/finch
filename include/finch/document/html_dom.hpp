@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -82,6 +83,16 @@ std::string extract_text(lxb_dom_node_t *subtree, std::uint64_t max_output_bytes
 // 两者都没有的话则返回空字符串，调用方需要负责回退到文件名
 std::string extract_title(lxb_dom_node_t *region /*正文区根节点(select_content_region的结果)*/,
     lxb_dom_node_t *root /*DOM树根节点，用于回退查询<title>*/) noexcept;
+
+/**
+ * 从完整DOM树提取页面URL；canonical优先，其次og:url，只接受HTTP或HTTPS URL。
+ */
+std::string extract_url(lxb_dom_node_t *root);
+
+/**
+ * 判断完整DOM树是否包含meta refresh重定向声明。
+ */
+bool is_redirect_page(lxb_dom_node_t *root);
 
 } // namespace finch::document
 

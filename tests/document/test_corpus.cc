@@ -20,14 +20,26 @@ int main() {
         // 来源名是相对路径，使用'/'分隔，不含根目录本身
         // 排序后第一个应该是字节序最小的路径
         bool found_rfc40 = false;
+        bool found_html = false;
+
         for (const auto &doc : r.documents) {
             if (doc.source_.find("rfc40") != std::string::npos) {
                 found_rfc40 = true;
                 CHECK(doc.source_.find("tests/data") == std::string::npos);
             }
+
+            if (doc.source_.find("en/html/about.html") != std::string::npos) {
+                found_html = true;
+                CHECK(!doc.title_.empty());
+                CHECK(!doc.content_.empty());
+                CHECK(doc.content_.find("About this documentation") != std::string::npos);
+                CHECK(doc.url_.has_value());
+                CHECK(*doc.url_ == "https://docs.python.org/3/about.html");
+            }
         }
 
         CHECK(found_rfc40);
+        CHECK(found_html);
     }
 
     // 2. 不存在的目录直接返回错误，不崩溃

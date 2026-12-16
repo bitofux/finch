@@ -22,6 +22,7 @@ add_library(finch_core
   src/document/corpus.cc
   src/document/html_document.cc
   src/document/html_dom.cc
+  src/document/html_reader.cc
   src/io/file_read.cc
 )
 target_include_directories(finch_core PUBLIC include)
@@ -52,3 +53,4 @@ finch_add_test(document corpus)
 finch_add_test(document lexbor)
 finch_add_test(document html_document)
 finch_add_test(document html_dom)
+finch_add_test(document html_reader)

@@ -5,19 +5,21 @@
  * DATE    : 2026-12-10
  * BRIEF   : 
  */
-#include "finch/base/document_id.hpp"
-#include "finch/document/document.hpp"
-#include <cstdint>
 #include <finch/document/corpus.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <limits>
 #include <filesystem>
 #include <string>
-#include <cctype>
+#include <system_error>
 
+#include <finch/base/document_id.hpp>
+#include <finch/document/document.hpp>
+#include <finch/document/html_reader.hpp>
 #include <finch/document/txt_reader.hpp>
 #include <finch/io/file_read.hpp>
-#include <system_error>
 
 namespace finch::document {
 namespace {
@@ -109,7 +111,33 @@ ScanResult scan_corpus(const std::filesystem::path &root_path) {
 
             result.documents.push_back(std::move(*out.document));
         } else { // 若扩展名为.html
-            result.documents.push_back(Document{id, source, source, "", std::nullopt});
+            // HTML文件经过页面解析、正文选择和文本抽取生成Document
+            auto out = read_html(
+                {id, source, std::move(*bytes)}, std::numeric_limits<std::uint64_t>::max());
+
+            // if (out.redirect) {
+            //     continue;
+            // }
+            //
+            // if (!out.document) {
+            //     result.errors.push_back(
+            //         "HTML 解析失败: " + source + (out.error.empty() ? "" : ": " + out.error));
+            //     continue;
+            // }
+
+            // 重定向页和无可索引正文的页面不进入语料库
+            if (out.redirect || out.error == "HTML document has no extractable body") {
+                continue;
+            }
+
+            // 真正的HTML解析或页面结构错误保留诊断
+            if (!out.document) {
+                result.errors.push_back(
+                    "HTML 解析失败: " + source + (out.error.empty() ? "" : ": " + out.error));
+                continue;
+            }
+
+            result.documents.push_back(std::move(*out.document));
         }
     }
 

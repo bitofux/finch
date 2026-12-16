@@ -146,6 +146,70 @@ int main() {
         CHECK(title_of("<html><body><main><p>Body</p></main></body></html>").empty());
     }
 
+    // 页面URL优先级、回退与协议过滤
+    {
+        const auto url_of = [](std::string_view html) {
+            auto document = parse_html_document(html);
+            CHECK(document.document != nullptr);
+
+            auto *root = html_document_root(document.document.get());
+            CHECK(root != nullptr);
+
+            return finch::document::extract_url(root);
+        };
+
+        CHECK(url_of("<html><head>"
+                     "<link rel='canonical' href='https://example.com/canonical'>"
+                     "<meta property='og:url' content='https://example.com/open-graph'>"
+                     "</head><body></body></html>")
+              == "https://example.com/canonical");
+
+        CHECK(url_of("<html><head>"
+                     "<link rel='canonical' href='javascript:alert(1)'>"
+                     "<meta property='og:url' content='  https://example.com/fallback  '>"
+                     "</head><body></body></html>")
+              == "https://example.com/fallback");
+
+        CHECK(url_of("<html><head>"
+                     "<link rel='canonical' href='/relative/page'>"
+                     "<meta property='og:url' content='ftp://example.com/page'>"
+                     "</head><body></body></html>")
+                .empty());
+
+        CHECK(url_of("<html><body></body></html>").empty());
+    }
+
+    // meta refresh重定向页识别
+    {
+        const auto redirects = [](std::string_view html) {
+            auto document = parse_html_document(html);
+            CHECK(document.document != nullptr);
+
+            auto *root = html_document_root(document.document.get());
+            CHECK(root != nullptr);
+
+            return finch::document::is_redirect_page(root);
+        };
+
+        CHECK(redirects("<html><head>"
+                        "<meta http-equiv='refresh' content='0; url=next.html'>"
+                        "</head><body><p>Redirecting</p></body></html>"));
+
+        CHECK(redirects("<html><head><noscript>"
+                        "<meta http-equiv='Refresh' content='0; url=next.html'>"
+                        "</noscript></head><body></body></html>"));
+
+        CHECK(!redirects("<html><head>"
+                         "<meta http-equiv='content-type' content='text/html'>"
+                         "</head><body></body></html>"));
+
+        CHECK(!redirects("<html><head>"
+                         "<meta name='refresh' content='0; url=next.html'>"
+                         "</head><body></body></html>"));
+
+        CHECK(!finch::document::is_redirect_page(nullptr));
+    }
+
     std::cout << "ok\n";
     return 0;
 }

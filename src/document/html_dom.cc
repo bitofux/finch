@@ -8,6 +8,7 @@
 #include <finch/document/html_dom.hpp>
 
 #include <string>
+#include <cctype>
 
 namespace finch::document {
 namespace {
@@ -76,6 +77,45 @@ bool has_excluded_class(lxb_dom_node_t *node) noexcept {
     }
     return false;
 }
+
+// 去掉属性值首尾的空白字符
+std::string trim_attribute(std::string_view value) {
+    std::size_t begin = 0;
+    while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
+        ++begin;
+    }
+
+    std::size_t end = value.size();
+    while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0) {
+        --end;
+    }
+
+    return std::string{value.substr(begin, end - begin)};
+}
+
+// 只接受HTTP和HTTPS绝对URL
+bool is_http_url(std::string_view value) noexcept {
+    return value.rfind("http://", 0) == 0 || value.rfind("https://", 0) == 0;
+}
+
+// 按ASCII规则进行大小写不敏感比较
+bool ascii_iequals(std::string_view left, std::string_view right) noexcept {
+    if (left.size() != right.size()) {
+        return false;
+    }
+
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        const auto lhs = static_cast<unsigned char>(left[i]);
+        const auto rhs = static_cast<unsigned char>(right[i]);
+
+        if (std::tolower(lhs) != std::tolower(rhs)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 } // namespace
 
 lxb_dom_node_t *html_document_root(lxb_html_document_t *document) noexcept {
@@ -284,6 +324,70 @@ std::string extract_title(lxb_dom_node_t *region, lxb_dom_node_t *root) noexcept
     }
 
     return {};
+}
+
+std::string extract_url(lxb_dom_node_t *root) {
+    if (root == nullptr) {
+        return {};
+    }
+
+    // 1. 优先查找有效的canonical链接
+    const auto links = collect(
+        root,
+        [](lxb_dom_node_t *node) {
+            if (!tag_is(node, LXB_TAG_LINK) || element_attribute(node, "rel") != "canonical") {
+                return false;
+            }
+
+            const std::string href = trim_attribute(element_attribute(node, "href"));
+            return is_http_url(href);
+        },
+        1);
+
+    if (!links.empty()) {
+        return trim_attribute(element_attribute(links.front(), "href"));
+    }
+
+    // 2. 没有canonical时回退到有效的og:url
+    const auto metas = collect(
+        root,
+        [](lxb_dom_node_t *node) {
+            if (!tag_is(node, LXB_TAG_META) || element_attribute(node, "property") != "og:url") {
+                return false;
+            }
+
+            const std::string content = trim_attribute(element_attribute(node, "content"));
+            return is_http_url(content);
+        },
+        1);
+
+    if (!metas.empty()) {
+        return trim_attribute(element_attribute(metas.front(), "content"));
+    }
+
+    // 3. 页面没有声明可接受的URL
+    return {};
+}
+
+bool is_redirect_page(lxb_dom_node_t *root) {
+    if (root == nullptr) {
+        return false;
+    }
+
+    // 查找第一个http-equiv值为refresh的meta元素
+    const auto refresh = collect(
+        root,
+        [](lxb_dom_node_t *node) {
+            if (!tag_is(node, LXB_TAG_META)) {
+                return false;
+            }
+
+            const std::string value = trim_attribute(element_attribute(node, "http-equiv"));
+            return ascii_iequals(value, "refresh");
+        },
+        0);
+
+    return !refresh.empty();
 }
 
 } // namespace finch::document
