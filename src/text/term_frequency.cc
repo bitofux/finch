@@ -127,6 +127,150 @@ base::Result<void> count_token(const std::string &token,
     return base::Result<void>::success();
 }
 
+// 校验推荐累计表中的词键是合法UTF-8且不含NUL
+base::Result<void> check_recommendation_term(std::string_view word) {
+    const auto invalid = utf8::find_invalid(word.begin(), word.end());
+    if (invalid != word.end()) {
+        return fail<void>("recommendation.utf8",
+            "invalid UTF-8 at byte " + std::to_string(invalid - word.begin()));
+    }
+
+    const auto nul = word.find('\0');
+    if (nul != word.npos) {
+        return fail<void>("recommendation.nul", "NUL at byte " + std::to_string(nul));
+    }
+
+    return base::Result<void>::success();
+}
+
+// 校验一份词频表符合推荐预算与自洽规则，返回不重复词键的字节总和
+base::Result<std::uint64_t> validate_recommendation_table(
+    const FrequencyTable &table, std::uint64_t total, const RecommendationLimits &limits) {
+    if (table.size() > limits.max_distinct_terms) {
+        return fail<std::uint64_t>(
+            "recommendation.distinct_terms", "table exceeds unique term budget");
+    }
+
+    for (const auto &entry : table) {
+        auto valid = check_recommendation_term(entry.first);
+        if (!valid) {
+            return base::Result<std::uint64_t>::failure(std::move(valid).error());
+        }
+    }
+
+    std::uint64_t sum = 0;
+    std::uint64_t bytes = 0;
+    for (const auto &entry : table) {
+        if (entry.first.empty() || has_space(entry.first)) {
+            return fail<std::uint64_t>(
+                "recommendation.term", "term must be nonempty without whitespace");
+        }
+        if (entry.second == 0) {
+            return fail<std::uint64_t>(
+                "recommendation.table", "table frequencies must be positive");
+        }
+        if (entry.first.size() > limits.max_term_bytes) {
+            return fail<std::uint64_t>("recommendation.term_bytes", "term exceeds byte budget");
+        }
+        if (entry.first.size() > limits.max_vocabulary_bytes - bytes) {
+            return fail<std::uint64_t>(
+                "recommendation.vocabulary_bytes", "table keys exceed byte budget");
+        }
+        bytes += entry.first.size();
+        if (entry.second > std::numeric_limits<std::uint64_t>::max() - sum) {
+            return fail<std::uint64_t>(
+                "recommendation.overflow", "term frequency sum overflows uint64");
+        }
+        sum += entry.second;
+    }
+
+    if (sum != total) {
+        return fail<std::uint64_t>("recommendation.table", "table sum differs from total_tokens");
+    }
+    if (total > limits.max_total_tokens) {
+        return fail<std::uint64_t>(
+            "recommendation.total_tokens", "table exceeds total occurrence budget");
+    }
+
+    return base::Result<std::uint64_t>::success(bytes);
+}
+
+// 五项预算都必须为正数
+bool recommendation_limits_valid(const RecommendationLimits &limits) noexcept {
+    return limits.max_documents && limits.max_distinct_terms && limits.max_term_bytes
+           && limits.max_vocabulary_bytes && limits.max_total_tokens;
+}
+
+// 累计后的两个计数
+struct AccumulationCounts {
+    std::uint64_t documents;    // 累计交付文档次数
+    std::uint64_t total_tokens; // 累计出现次数
+};
+
+// 校验单文档词频并计算累计后的文档次数与总出现次数
+base::Result<AccumulationCounts> next_counts(const RecommendationFrequencies &current,
+    const DocumentTermFrequencies &document,
+    const RecommendationLimits &limits) {
+    auto valid = validate_recommendation_table(document.terms, document.total_tokens, limits);
+    if (!valid) {
+        return base::Result<AccumulationCounts>::failure(std::move(valid).error());
+    }
+
+    if (current.documents == std::numeric_limits<std::uint64_t>::max()) {
+        return fail<AccumulationCounts>(
+            "recommendation.overflow", "document count overflows uint64");
+    }
+    const auto documents = current.documents + 1;
+    if (documents > limits.max_documents) {
+        return fail<AccumulationCounts>(
+            "recommendation.documents", "document count exceeds budget");
+    }
+
+    if (document.total_tokens > std::numeric_limits<std::uint64_t>::max() - current.total_tokens) {
+        return fail<AccumulationCounts>(
+            "recommendation.overflow", "total token count overflows uint64");
+    }
+    const auto total = current.total_tokens + document.total_tokens;
+    if (total > limits.max_total_tokens) {
+        return fail<AccumulationCounts>(
+            "recommendation.total_tokens", "cumulative occurrences exceed budget");
+    }
+
+    return base::Result<AccumulationCounts>::success({documents, total});
+}
+
+// 把一份单文档词频合并进累计表；只修改调用方准备的局部输出
+base::Result<void> merge_document(RecommendationFrequencies &output,
+    const DocumentTermFrequencies &document,
+    AccumulationCounts counts,
+    const RecommendationLimits &limits,
+    std::uint64_t &bytes) {
+    for (const auto &entry : document.terms) {
+        auto found = output.terms.find(entry.first);
+        if (found == output.terms.end()) {
+            if (output.terms.size() == limits.max_distinct_terms) {
+                return fail<void>(
+                    "recommendation.distinct_terms", "merged unique term count exceeds budget");
+            }
+            if (entry.first.size() > limits.max_vocabulary_bytes - bytes) {
+                return fail<void>(
+                    "recommendation.vocabulary_bytes", "merged unique term bytes exceed budget");
+            }
+            bytes += entry.first.size();
+            output.terms.insert(entry);
+        } else {
+            if (entry.second > std::numeric_limits<std::uint64_t>::max() - found->second) {
+                return fail<void>("recommendation.overflow", "term frequency overflows uint64");
+            }
+            found->second += entry.second;
+        }
+    }
+
+    output.documents = counts.documents;
+    output.total_tokens = counts.total_tokens;
+    return base::Result<void>::success();
+}
+
 } // namespace
 
 base::Result<TokenAnalysis> analyze_tokens(
@@ -160,6 +304,73 @@ base::Result<TokenAnalysis> analyze_tokens(
     }
 
     return base::Result<TokenAnalysis>::success(std::move(output));
+}
+
+base::Result<RecommendationFrequencies> accumulate_recommendation(
+    const RecommendationFrequencies &current,
+    const DocumentTermFrequencies &document,
+    const RecommendationLimits &limits) {
+    // 1. 五项预算必须为正
+    if (!recommendation_limits_valid(limits)) {
+        return fail<RecommendationFrequencies>(
+            "recommendation.limits", "five positive accumulation limits required");
+    }
+
+    // 2. 校验已有累计表
+    auto current_valid = validate_recommendation_table(current.terms, current.total_tokens, limits);
+    if (!current_valid) {
+        return base::Result<RecommendationFrequencies>::failure(std::move(current_valid).error());
+    }
+    if (current.documents == 0 && !current.terms.empty()) {
+        return fail<RecommendationFrequencies>(
+            "recommendation.table", "nonempty corpus requires a document count");
+    }
+    if (current.documents > limits.max_documents) {
+        return fail<RecommendationFrequencies>(
+            "recommendation.documents", "existing document count exceeds budget");
+    }
+
+    // 3. 校验新文档词频并计算累计后的计数
+    auto counts = next_counts(current, document, limits);
+    if (!counts) {
+        return base::Result<RecommendationFrequencies>::failure(std::move(counts).error());
+    }
+
+    // 4. 在副本上合并，失败时不影响输入
+    RecommendationFrequencies output = current;
+    std::uint64_t bytes = current_valid.value();
+    auto merged = merge_document(output, document, counts.value(), limits, bytes);
+    if (!merged) {
+        return base::Result<RecommendationFrequencies>::failure(std::move(merged).error());
+    }
+
+    return base::Result<RecommendationFrequencies>::success(std::move(output));
+}
+
+base::Result<RecommendationFrequencies> accumulate_recommendation_batch(
+    const std::vector<DocumentTermFrequencies> &documents, const RecommendationLimits &limits) {
+    // 1. 五项预算必须为正
+    if (!recommendation_limits_valid(limits)) {
+        return fail<RecommendationFrequencies>(
+            "recommendation.limits", "five positive accumulation limits required");
+    }
+
+    // 2. 从空累计开始，按输入顺序逐篇累计
+    RecommendationFrequencies output;
+    std::uint64_t bytes = 0;
+    for (const auto &document : documents) {
+        auto counts = next_counts(output, document, limits);
+        if (!counts) {
+            return base::Result<RecommendationFrequencies>::failure(std::move(counts).error());
+        }
+
+        auto merged = merge_document(output, document, counts.value(), limits, bytes);
+        if (!merged) {
+            return base::Result<RecommendationFrequencies>::failure(std::move(merged).error());
+        }
+    }
+
+    return base::Result<RecommendationFrequencies>::success(std::move(output));
 }
 
 } // namespace finch::text
