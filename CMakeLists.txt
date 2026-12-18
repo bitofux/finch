@@ -30,6 +30,8 @@ add_library(finch_core
   src/text/term_frequency.cc
   src/text/text_pipeline.cc
   src/text/cppjieba_tokenizer.cc
+  src/index/lexicon.cc
+  src/query/recommendation.cc
 )
 target_include_directories(finch_core PUBLIC include)
 target_link_libraries(finch_core PUBLIC finch_lexbor finch_utf8cpp finch_cppjieba)
@@ -70,3 +72,5 @@ finch_add_test(text text_pipeline)
 finch_add_test(text corpus_analysis)
 finch_add_test(text cppjieba_tokenizer)
 finch_add_test(text recommendation)
+finch_add_test(index lexicon)
+finch_add_test(query recommendation)
