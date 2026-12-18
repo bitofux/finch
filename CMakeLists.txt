@@ -24,9 +24,15 @@ add_library(finch_core
   src/document/html_dom.cc
   src/document/html_reader.cc
   src/io/file_read.cc
+  src/text/normalize.cc
+  src/text/english_tokenizer.cc
+  src/text/stop_words.cc
+  src/text/term_frequency.cc
+  src/text/text_pipeline.cc
+  src/text/cppjieba_tokenizer.cc
 )
 target_include_directories(finch_core PUBLIC include)
-target_link_libraries(finch_core PUBLIC finch_lexbor)
+target_link_libraries(finch_core PUBLIC finch_lexbor finch_utf8cpp finch_cppjieba)
 target_compile_options(finch_core PRIVATE -Wall -Wextra -Wpedantic)
 
 enable_testing()
@@ -54,3 +60,12 @@ finch_add_test(document lexbor)
 finch_add_test(document html_document)
 finch_add_test(document html_dom)
 finch_add_test(document html_reader)
+finch_add_test(base unicode)
+finch_add_test(base result)
+finch_add_test(text normalize)
+finch_add_test(text english_tokenizer)
+finch_add_test(text stop_words)
+finch_add_test(text term_frequency)
+finch_add_test(text text_pipeline)
+finch_add_test(text corpus_analysis)
+finch_add_test(text cppjieba_tokenizer)
