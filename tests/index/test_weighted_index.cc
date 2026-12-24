@@ -137,7 +137,7 @@ int main() {
         auto no = WeightedIndex::build(raw({}), generous());
         CHECK(no);
         CHECK(no.value().raw_index().statistics().documents == 0);
-        CHECK(no.value().serialize({maximum}).value() == "SIFTWING-WEIGHTS 1 1\nS 0 0 0\n");
+        CHECK(no.value().serialize({maximum}).value() == "FINCH-WEIGHTS 1 1\nS 0 0 0\n");
 
         auto all_empty = WeightedIndex::build(
             raw({{DocumentId{0}, {{}, 0}}, {DocumentId{42}, {{}, 0}}}), generous());
@@ -178,7 +178,7 @@ int main() {
         CHECK(built);
         const auto bytes = built.value().serialize({maximum});
         CHECK(bytes);
-        CHECK(bytes.value().find("SIFTWING-WEIGHTS 1 1\n") == 0);
+        CHECK(bytes.value().find("FINCH-WEIGHTS 1 1\n") == 0);
         CHECK(bytes.value().find("\nS 1 7 2\n") != std::string::npos);
         CHECK(bytes.value().find("\nD 0 7 2 ") != std::string::npos);
         CHECK(bytes.value().find("\nT 0 ") != std::string::npos);
@@ -198,7 +198,7 @@ int main() {
                 WeightedIndex::build(raw({{DocumentId{0}, {{{"a", 1}}, 1}}}), generous()).value();
             owned = temporary.serialize({maximum}).value();
         }
-        CHECK(owned.find("SIFTWING-WEIGHTS 1 1\n") == 0);
+        CHECK(owned.find("FINCH-WEIGHTS 1 1\n") == 0);
     }
 
     std::cout << "ok\n";

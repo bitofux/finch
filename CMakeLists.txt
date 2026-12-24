@@ -37,6 +37,12 @@ add_library(finch_core
   src/index/inverted_index.cc
   src/index/weighted_index.cc
   src/query/recommendation.cc
+  src/query/query.cc
+  src/query/candidates.cc
+  src/query/ranking.cc
+  src/query/top_k.cc
+  src/query/summary.cc
+  src/query/highlight.cc
 )
 target_include_directories(finch_core PUBLIC include)
 target_link_libraries(finch_core PUBLIC finch_lexbor finch_utf8cpp finch_cppjieba)
@@ -84,3 +90,9 @@ finch_add_test(index posting)
 finch_add_test(index inverted_index)
 finch_add_test(index weighted_index)
 finch_add_test(query recommendation)
+finch_add_test(query query)
+finch_add_test(query candidates)
+finch_add_test(query ranking)
+finch_add_test(query top_k)
+finch_add_test(query summary)
+finch_add_test(query highlight)

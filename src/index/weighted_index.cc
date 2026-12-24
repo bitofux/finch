@@ -265,7 +265,7 @@ base::Result<std::string> WeightedIndex::serialize(const WeightSerializationLimi
     };
 
     // 2. 文件头
-    out.text("SIFTWING-WEIGHTS ");
+    out.text("FINCH-WEIGHTS ");
     out.number(weight_serialization_version);
     out.text(" ");
     out.number(weight_policy_version);
