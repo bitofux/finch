@@ -23,6 +23,8 @@ add_library(finch_core
   src/document/html_document.cc
   src/document/html_dom.cc
   src/document/html_reader.cc
+  src/document/simhash.cc
+  src/document/duplicate_decision.cc
   src/io/file_read.cc
   src/text/normalize.cc
   src/text/english_tokenizer.cc
@@ -31,6 +33,9 @@ add_library(finch_core
   src/text/text_pipeline.cc
   src/text/cppjieba_tokenizer.cc
   src/index/lexicon.cc
+  src/index/posting.cc
+  src/index/inverted_index.cc
+  src/index/weighted_index.cc
   src/query/recommendation.cc
 )
 target_include_directories(finch_core PUBLIC include)
@@ -62,6 +67,8 @@ finch_add_test(document lexbor)
 finch_add_test(document html_document)
 finch_add_test(document html_dom)
 finch_add_test(document html_reader)
+finch_add_test(document simhash)
+finch_add_test(document duplicate_decision)
 finch_add_test(base unicode)
 finch_add_test(base result)
 finch_add_test(text normalize)
@@ -73,4 +80,7 @@ finch_add_test(text corpus_analysis)
 finch_add_test(text cppjieba_tokenizer)
 finch_add_test(text recommendation)
 finch_add_test(index lexicon)
+finch_add_test(index posting)
+finch_add_test(index inverted_index)
+finch_add_test(index weighted_index)
 finch_add_test(query recommendation)
