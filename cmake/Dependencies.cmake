@@ -72,3 +72,26 @@ target_include_directories(finch_cppjieba SYSTEM INTERFACE
   "${CMAKE_CURRENT_BINARY_DIR}/cppjieba-memory/include"
   "${limonp_SOURCE_DIR}/include"
 )
+
+# 固定 nlohmann_json 与 spdlog，只取头文件；不运行上游 CMake 工程。
+FetchContent_Declare(nlohmann_json
+  URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.11.3
+  URL_HASH SHA256=0d8ef5af7f9794e3263480193c491549b2ba6cc74bb018906202ada498a79406
+  SOURCE_SUBDIR finch-header-only
+)
+FetchContent_Declare(spdlog
+  URL https://codeload.github.com/gabime/spdlog/tar.gz/refs/tags/v1.15.3
+  URL_HASH SHA256=15a04e69c222eb6c01094b5c7ff8a249b36bb22788d72519646fb85feb267e67
+  SOURCE_SUBDIR finch-header-only
+)
+FetchContent_MakeAvailable(nlohmann_json spdlog)
+
+add_library(finch_json INTERFACE)
+target_include_directories(finch_json SYSTEM INTERFACE
+  "${nlohmann_json_SOURCE_DIR}/include"
+)
+
+add_library(finch_spdlog INTERFACE)
+target_include_directories(finch_spdlog SYSTEM INTERFACE
+  "${spdlog_SOURCE_DIR}/include"
+)

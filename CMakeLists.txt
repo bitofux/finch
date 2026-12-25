@@ -25,7 +25,10 @@ add_library(finch_core
   src/document/html_reader.cc
   src/document/simhash.cc
   src/document/duplicate_decision.cc
+  src/document/record_format.cc
+  src/document/document_store.cc
   src/io/file_read.cc
+  src/io/path_open.cc
   src/text/normalize.cc
   src/text/english_tokenizer.cc
   src/text/stop_words.cc
@@ -43,9 +46,16 @@ add_library(finch_core
   src/query/top_k.cc
   src/query/summary.cc
   src/query/highlight.cc
+  src/snapshot/manifest.cc
+  src/snapshot/writer.cc
+  src/snapshot/reader.cc
+  src/observability/logger.cc
+  src/observability/server_metrics.cc
+  src/observability/log_settings.cc
+  src/config/flat_json.cc
 )
 target_include_directories(finch_core PUBLIC include)
-target_link_libraries(finch_core PUBLIC finch_lexbor finch_utf8cpp finch_cppjieba)
+target_link_libraries(finch_core PUBLIC finch_lexbor finch_utf8cpp finch_cppjieba PRIVATE finch_json finch_spdlog)
 target_compile_options(finch_core PRIVATE -Wall -Wextra -Wpedantic)
 
 enable_testing()
@@ -96,3 +106,21 @@ finch_add_test(query ranking)
 finch_add_test(query top_k)
 finch_add_test(query summary)
 finch_add_test(query highlight)
+finch_add_test(document record_format)
+finch_add_test(document document_store)
+finch_add_test(snapshot manifest)
+finch_add_test(snapshot writer)
+finch_add_test(snapshot reader)
+finch_add_test(io path_open)
+finch_add_test(observability logger)
+finch_add_test(observability server_metrics)
+finch_add_test(config flat_json)
+finch_add_test(observability log_settings)
+
+add_executable(finch-indexer apps/indexer/main.cc apps/indexer/options.cc)
+target_link_libraries(finch-indexer PRIVATE finch_core)
+target_compile_options(finch-indexer PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(finch-cli apps/cli/main.cc apps/cli/options.cc)
+target_link_libraries(finch-cli PRIVATE finch_core)
+target_compile_options(finch-cli PRIVATE -Wall -Wextra -Wpedantic)
