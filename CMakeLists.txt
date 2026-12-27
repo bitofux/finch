@@ -15,6 +15,7 @@ endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(cmake/Dependencies.cmake)
+find_package(Threads REQUIRED)
 
 add_library(finch_core
   src/hello.cc
@@ -58,6 +59,38 @@ target_include_directories(finch_core PUBLIC include)
 target_link_libraries(finch_core PUBLIC finch_lexbor finch_utf8cpp finch_cppjieba PRIVATE finch_json finch_spdlog)
 target_compile_options(finch_core PRIVATE -Wall -Wextra -Wpedantic)
 
+# finch_runtime
+add_library(finch_runtime
+  src/protocol/frame_decoder.cc
+  src/protocol/frame_codec.cc
+  src/protocol/client.cc
+  src/concurrency/worker_pool.cc
+  src/service/search_task.cc
+  src/service/completion.cc
+  src/io/socket_ops.cc
+  src/io/buffer.cc
+  src/io/listener.cc
+  src/io/epoll_ops.cc
+  src/io/eventfd_wakeup.cc
+  src/io/signalfd_source.cc
+  src/io/deadline_queue.cc
+  src/io/deadline_timer.cc
+  src/protocol/connection.cc
+  src/service/business_request.cc
+  src/service/search_service.cc
+  src/base/connection_identity.cc
+  src/service/routed_payload.cc
+  src/service/completion_queue.cc
+  src/server/completion_wakeup.cc
+  src/server/search_job.cc
+  src/server/protocol_connection_core.cc
+  src/server/online_server.cc
+  src/server/server_settings.cc
+)
+target_include_directories(finch_runtime PUBLIC include)
+target_link_libraries(finch_runtime PUBLIC finch_core Threads::Threads PRIVATE finch_json)
+target_compile_options(finch_runtime PRIVATE -Wall -Wextra -Wpedantic)
+
 enable_testing()
 add_executable(test_hello tests/test_hello.cc)
 target_link_libraries(test_hello PRIVATE finch_core)
@@ -67,7 +100,7 @@ add_test(NAME hello COMMAND test_hello)
 function(finch_add_test module name)
   set(target test_${module}_${name})
   add_executable(${target} tests/${module}/test_${name}.cc)
-  target_link_libraries(${target} PRIVATE finch_core)
+  target_link_libraries(${target} PRIVATE finch_core finch_runtime)
   target_include_directories(${target} PRIVATE tests)  # 让测试能 #include "support/check.hpp"
   add_test(NAME ${module}.${name} COMMAND ${target})
   set_tests_properties(${module}.${name} PROPERTIES
@@ -78,6 +111,7 @@ finch_add_test(base document_id)
 finch_add_test(document document)
 finch_add_test(document txt_reader)
 finch_add_test(io file_read)
+finch_add_test(io buffer)
 finch_add_test(document corpus)
 finch_add_test(document lexbor)
 finch_add_test(document html_document)
@@ -116,11 +150,45 @@ finch_add_test(observability logger)
 finch_add_test(observability server_metrics)
 finch_add_test(config flat_json)
 finch_add_test(observability log_settings)
+finch_add_test(protocol frame_decoder)
+finch_add_test(protocol frame_codec)
+finch_add_test(protocol client)
+finch_add_test(concurrency task_queue)
+finch_add_test(concurrency worker_pool)
+finch_add_test(service search_task)
+finch_add_test(service completion)
+finch_add_test(io socket_ops)
+finch_add_test(io listener)
+finch_add_test(io epoll_ops)
+finch_add_test(io eventfd_wakeup)
+finch_add_test(io signalfd_source)
+finch_add_test(io deadline_queue)
+finch_add_test(io deadline_timer)
+finch_add_test(protocol connection)
+finch_add_test(service business_request)
+finch_add_test(service search_service)
+finch_add_test(base connection_identity)
+finch_add_test(service routed_payload)
+finch_add_test(service completion_queue)
+finch_add_test(server completion_wakeup)
+finch_add_test(server search_job)
+finch_add_test(server protocol_connection_core)
+finch_add_test(server online_server)
+finch_add_test(server server_settings)
+finch_add_test(server server_process)
+finch_add_test(cli network)
 
 add_executable(finch-indexer apps/indexer/main.cc apps/indexer/options.cc)
 target_link_libraries(finch-indexer PRIVATE finch_core)
 target_compile_options(finch-indexer PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(finch-cli apps/cli/main.cc apps/cli/options.cc)
-target_link_libraries(finch-cli PRIVATE finch_core)
+add_executable(finch-cli apps/cli/main.cc apps/cli/options.cc apps/cli/network.cc)
+target_link_libraries(finch-cli PRIVATE finch_core finch_runtime finch_json)
 target_compile_options(finch-cli PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(finch-server apps/server/main.cc)
+target_link_libraries(finch-server PRIVATE finch_runtime)
+target_compile_options(finch-server PRIVATE -Wall -Wextra -Wpedantic)
+
+add_dependencies(test_server_server_process finch-server finch-indexer)
+add_dependencies(test_cli_network finch-cli)

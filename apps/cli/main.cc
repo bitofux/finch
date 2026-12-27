@@ -7,6 +7,7 @@
  */
 
 #include "json_writer.hpp"
+#include "network.hpp"
 #include "options.hpp"
 
 #include <cstdint>
@@ -296,6 +297,15 @@ int run_suggest(const cli::Options &options, const snapshot::SnapshotReader &rea
 } // namespace
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--network") {
+        return cli::network_main(argc, argv);
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        std::cout << cli::usage() << cli::network_help();
+        std::cout.flush();
+        return std::cout ? 0 : 3;
+    }
+
     auto parsed = cli::parse_arguments(argc, argv);
     if (!parsed.ok) {
         std::cerr << parsed.error << '\n' << cli::usage();
