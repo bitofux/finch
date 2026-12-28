@@ -9,19 +9,29 @@
 #include <finch/snapshot/manager.hpp>
 
 #include <atomic>
+#include <string>
 #include <utility>
 
 namespace finch::snapshot {
 
 namespace {
 
-// 完整校验后转成共享只读句柄；失败原样返回 Reader 诊断
+// 完整校验后转成共享只读句柄；Reader 失败原样返回其诊断。
+// 在线服务要求每篇文档都带托管链接（nullopt 与空串都算缺失），启动与热加载共用此入口，不可绕过。
 base::Result<SnapshotHandle> load(
     const std::string &parent, finch::base::SnapshotVersion version,
     const SnapshotReadLimits &limits) {
     auto reader = SnapshotReader::open(parent, version, limits);
     if (!reader) {
         return base::Result<SnapshotHandle>::failure(std::move(reader).error());
+    }
+    if (const auto *documents = reader.value().documents()) {
+        for (const auto &document : *documents) {
+            if (!document.url_ || document.url_->empty()) {
+                return base::Result<SnapshotHandle>::failure(
+                    {"文档缺少链接: " + document.source_, "snapshot.document_url"});
+            }
+        }
     }
     return base::Result<SnapshotHandle>::success(
         std::make_shared<const SnapshotReader>(std::move(reader).value()));

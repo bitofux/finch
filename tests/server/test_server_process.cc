@@ -246,7 +246,7 @@ int main() {
     fs::create_directories(snapshots);
     auto indexed = run(indexer,
         {"--output", snapshots.string(), "--version", "42", "--build-version", "process-test",
-            "--input", "tests/data", "--tokenizer", "english"});
+            "--input", "tests/data", "--tokenizer", "english", "--base-url", "http://h/docs/"});
     CHECK(indexed.code == 0);
 
     const fs::path config = temp.root / "server.json";

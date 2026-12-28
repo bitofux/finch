@@ -28,6 +28,7 @@ add_library(finch_core
   src/document/duplicate_decision.cc
   src/document/record_format.cc
   src/document/document_store.cc
+  src/document/document_url.cc
   src/io/file_read.cc
   src/io/path_open.cc
   src/text/normalize.cc
@@ -95,6 +96,22 @@ target_include_directories(finch_runtime PUBLIC include)
 target_link_libraries(finch_runtime PUBLIC finch_core Threads::Threads PRIVATE finch_json)
 target_compile_options(finch_runtime PRIVATE -Wall -Wextra -Wpedantic)
 
+# finch_gateway：HTTP 网关，依赖 runtime，Finch 本体不依赖它
+add_library(finch_gateway
+  src/gateway/http_request.cc
+  src/gateway/translate.cc
+  src/gateway/gateway_task.cc
+  src/gateway/access_log.cc
+  src/gateway/options.cc
+)
+target_include_directories(finch_gateway PUBLIC include)
+target_link_libraries(finch_gateway PUBLIC finch_runtime PRIVATE finch_json)
+target_compile_options(finch_gateway PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(finch-gateway apps/gateway/main.cc)
+target_link_libraries(finch-gateway PRIVATE finch_gateway)
+target_compile_options(finch-gateway PRIVATE -Wall -Wextra -Wpedantic)
+
 enable_testing()
 add_executable(test_hello tests/test_hello.cc)
 target_link_libraries(test_hello PRIVATE finch_core)
@@ -146,6 +163,20 @@ finch_add_test(query summary)
 finch_add_test(query highlight)
 finch_add_test(document record_format)
 finch_add_test(document document_store)
+finch_add_test(document document_url)
+finch_add_test(document indexer_base_url)
+finch_add_test(gateway http_request)
+finch_add_test(gateway translate)
+finch_add_test(gateway gateway_task)
+finch_add_test(gateway access_log)
+finch_add_test(gateway gateway_options)
+finch_add_test(gateway gateway_process)
+add_dependencies(test_gateway_gateway_process finch-indexer finch-server finch-gateway)
+set_tests_properties(gateway.gateway_process PROPERTIES TIMEOUT 120)
+foreach(name http_request translate gateway_task access_log gateway_options)
+  target_link_libraries(test_gateway_${name} PRIVATE finch_gateway)
+endforeach()
+target_link_libraries(test_gateway_access_log PRIVATE finch_json)
 finch_add_test(snapshot manifest)
 finch_add_test(snapshot writer)
 finch_add_test(snapshot reader)
@@ -201,4 +232,5 @@ target_compile_options(finch-server PRIVATE -Wall -Wextra -Wpedantic)
 
 add_dependencies(test_server_server_process finch-server finch-indexer)
 add_dependencies(test_server_hot_reload finch-server finch-indexer)
+add_dependencies(test_document_indexer_base_url finch-indexer finch-cli)
 add_dependencies(test_cli_network finch-cli)

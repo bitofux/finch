@@ -71,7 +71,7 @@ struct Fixture {
 };
 
 Fixture make_fixture() {
-    std::vector<Document> records{{DocumentId{0}, "a.txt", "甲", "blue red", std::nullopt},
+    std::vector<Document> records{{DocumentId{0}, "a.txt", "甲", "blue red", std::string{"http://h/docs/a.txt"}},
         {DocumentId{7}, "b.txt", "乙", "red red blue", std::string{"https://example.com/7"}}};
     const std::vector<IndexDocument> input{{DocumentId{0}, {{{"blue", 1}, {"red", 1}}, 2}},
         {DocumentId{7}, {{{"blue", 1}, {"red", 2}}, 3}}};

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,8 +67,8 @@ struct Fixture {
 
 Fixture make_fixture() {
     std::vector<Document> records{
-        {DocumentId{maximum}, "last.txt", "末篇", "blue red", std::nullopt},
-        {DocumentId{0}, "empty.txt", "", "", std::nullopt},
+        {DocumentId{maximum}, "last.txt", "末篇", "blue red", std::string{"http://h/docs/last.txt"}},
+        {DocumentId{0}, "empty.txt", "", "", std::string{"http://h/docs/empty.txt"}},
         {DocumentId{7},
             "orig.txt",
             "原创标题",
@@ -206,6 +207,33 @@ int main() {
     }
     CHECK(survivor != nullptr);
     CHECK(survivor->manifest()->snapshot == SnapshotVersion{42});
+
+    // 9. 在线服务要求每篇文档带链接：nullopt 与空串都拒绝；热加载拒绝后保留当前快照
+    {
+        for (const auto &bad : {std::optional<std::string>{}, std::optional<std::string>{""}}) {
+            auto broken = make_fixture();
+            broken.records[1].url_ = bad;
+            TempParent bad_parent;
+            publish(bad_parent, broken, 50);
+            publish(bad_parent, fixture, 51);
+
+            auto rejected =
+                SnapshotManager::open(bad_parent.root.string(), SnapshotVersion{50}, read_limits());
+            CHECK(!rejected);
+            CHECK(rejected.error().context == "snapshot.document_url");
+            CHECK(rejected.error().message.find("empty.txt") != std::string::npos);
+
+            auto good =
+                SnapshotManager::open(bad_parent.root.string(), SnapshotVersion{51}, read_limits());
+            CHECK(good);
+            const auto before = good.value()->current();
+            const auto report = good.value()->load_candidate(
+                bad_parent.root.string(), SnapshotVersion{50}, read_limits());
+            CHECK(report != nullptr && !report->outcome);
+            CHECK(report->outcome.error().context == "snapshot.document_url");
+            CHECK(good.value()->current() == before);
+        }
+    }
 
     std::cout << "ok\n";
     return 0;

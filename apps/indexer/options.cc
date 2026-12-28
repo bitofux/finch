@@ -12,6 +12,8 @@
 #include <string>
 #include <string_view>
 
+#include <finch/document/document_url.hpp>
+
 namespace finch::indexer {
 
 namespace {
@@ -24,6 +26,9 @@ constexpr const char *help =
   --version <版本>              快照版本，uint64 十进制
   --build-version <身份>        1–128 字节 ASCII [A-Za-z0-9._+-]
   --input <目录>                语料目录（.txt / .html / .htm）
+  --base-url <前缀>             文档托管前缀（http(s)://开头，无空白）；所有文档的 url 为
+                                “前缀 + 相对路径（逐段百分号编码）”，TXT 与 HTML 一律覆盖页面自带链接；
+                                换前缀即生成不相容的新快照；在线服务拒绝加载缺链接的快照
 
 分词选项：
   --tokenizer english|cppjieba  分词器（默认 english）
@@ -62,6 +67,7 @@ ParseResult parse_arguments(int argc, char **argv) {
     bool has_version = false;
     bool has_build = false;
     bool has_input = false;
+    bool has_base_url = false;
 
     const auto fail = [&](std::string message) {
         result.error = std::move(message);
@@ -118,13 +124,20 @@ ParseResult parse_arguments(int argc, char **argv) {
                 return fail("--dedup-distance must be in 0..64");
             }
             options.dedup_distance = static_cast<std::uint32_t>(distance);
+        } else if (flag == "--base-url") {
+            if (!document::is_valid_base_url(value)) {
+                return fail("--base-url must start with http:// or https://, contain no "
+                            "whitespace or control characters, and be at most 2048 bytes");
+            }
+            options.base_url = value;
+            has_base_url = true;
         } else {
             return fail("unknown option: " + std::string(flag));
         }
     }
 
-    if (!has_output || !has_version || !has_build || !has_input) {
-        return fail("--output, --version, --build-version and --input are required");
+    if (!has_output || !has_version || !has_build || !has_input || !has_base_url) {
+        return fail("--output, --version, --build-version, --input and --base-url are required");
     }
     if (options.tokenizer == "cppjieba" && (options.dictionary.empty() || options.model.empty())) {
         return fail("cppjieba tokenizer requires --cppjieba-dictionary and --cppjieba-model");

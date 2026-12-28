@@ -30,6 +30,7 @@ struct Options final {
     std::string user_dictionary;        // cppjieba 用户词典
     bool hmm = true;                    // cppjieba HMM 开关
     std::uint32_t dedup_distance = 3;   // SimHash 汉明距离阈值
+    std::string base_url;               // 文档托管前缀（必需）；所有文档 url 为前缀加相对路径
 };
 
 /**

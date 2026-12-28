@@ -63,7 +63,7 @@ struct Fixture {
 };
 
 Fixture make_fixture() {
-    std::vector<Document> records{{DocumentId{0}, "a.txt", "甲", "blue red", std::nullopt}};
+    std::vector<Document> records{{DocumentId{0}, "a.txt", "甲", "blue red", std::string{"http://h/docs/a.txt"}}};
     const std::vector<IndexDocument> input{{DocumentId{0}, {{{"blue", 1}, {"red", 1}}, 2}}};
     auto raw =
         InvertedIndex::build(input, {{1000, 10000, 1000, 1000, 10000}, 100, 10000, 100000, 100});

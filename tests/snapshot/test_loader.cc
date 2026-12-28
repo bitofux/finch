@@ -68,8 +68,8 @@ struct Fixture {
 Fixture make_fixture() {
     constexpr std::uint64_t maximum = std::numeric_limits<std::uint64_t>::max();
     std::vector<Document> records{
-        {DocumentId{maximum}, "last.txt", "末篇", "blue red", std::nullopt},
-        {DocumentId{0}, "empty.txt", "", "", std::nullopt},
+        {DocumentId{maximum}, "last.txt", "末篇", "blue red", std::string{"http://h/docs/last.txt"}},
+        {DocumentId{0}, "empty.txt", "", "", std::string{"http://h/docs/empty.txt"}},
         {DocumentId{7},
             "orig.txt",
             "原创标题",

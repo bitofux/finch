@@ -19,6 +19,7 @@
 
 #include <finch/base/snapshot_version.hpp>
 #include <finch/document/corpus.hpp>
+#include <finch/document/document_url.hpp>
 #include <finch/document/duplicate_decision.hpp>
 #include <finch/document/simhash.hpp>
 #include <finch/index/inverted_index.hpp>
@@ -191,9 +192,16 @@ int run(const indexer::Options &options) {
         return 1;
     }
 
+    // 1.1 统一生成文档链接：覆盖 TXT 的空链接与 HTML 页面自带的 canonical
+    for (auto &doc : corpus.documents) {
+        doc.url_ = make_document_url(options.base_url, doc.source_);
+    }
+
     // 2. 输入摘要与配置摘要
     std::string config_description = "FINCH-INDEXER-CONFIG 1\n";
     config_description += "dedup_distance " + std::to_string(options.dedup_distance) + "\n";
+    // 取规范化后的前缀，带不带结尾 '/' 等价；换前缀即配置不相容
+    config_description += "base_url " + make_document_url(options.base_url, "") + "\n";
     auto pipeline = make_pipeline(options, config_description);
     const auto config_sha = sha256_of(config_description);
 

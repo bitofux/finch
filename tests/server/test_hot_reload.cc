@@ -216,7 +216,7 @@ void build(const fs::path &indexer,
     const auto result = run(indexer,
         {"--output", snapshots.string(), "--version", std::to_string(version),
             "--build-version", "hot-v" + std::to_string(version), "--input", input.string(),
-            "--dedup-distance", dedup});
+            "--dedup-distance", dedup, "--base-url", "http://h/docs/"});
     CHECK(result.code == 0);
 }
 
