@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <string_view>
 
 #include <finch/document/document_store.hpp>
@@ -36,6 +38,7 @@
 #include <finch/query/top_k.hpp>
 #include <finch/service/business_request.hpp>
 #include <finch/text/normalize.hpp>
+#include <nlohmann/json.hpp>
 #include <utf8.h>
 
 namespace finch::service {
@@ -61,6 +64,12 @@ struct Pipeline final {
 std::optional<Error> validate_config(const SearchServiceConfig &config) {
     if (config.parent.empty()) {
         return Error{"快照父目录不能为空", "service.config"};
+    }
+    if (config.cache.capacity > 4096 || config.cache.bytes == 0
+        || config.cache.bytes > 64 * mib || config.cache.max_value_bytes == 0
+        || config.cache.max_value_bytes > mib
+        || config.cache.max_value_bytes > config.cache.bytes) {
+        return Error{"非法缓存配置", "service.cache_config"};
     }
     if (config.query_bytes == 0 || config.query_bytes > 65536 || config.max_k == 0
         || config.max_k > 100 || config.work == 0 || config.work > 50000000
@@ -297,6 +306,44 @@ T take(base::Result<T> value) {
         throw Failure{error.context, error.message, classify(error.context)};
     }
     return std::move(value).value();
+}
+
+// 缓存键：版本、业务域、规范化查询与有效参数；完整规范 manifest 的 SHA 隔离同版本不同内容
+cache::CacheKey make_cache_key(const SearchServiceConfig &config,
+    const BusinessRequest &request,
+    const snapshot::SnapshotReader &reader,
+    std::uint64_t output_limit) {
+    const bool is_search = request.kind == RequestKind::search;
+    // 原始文本预算先检查；同一规范化键不能替超长原请求绕过准入。
+    const auto cap = is_search
+                         ? config.query_bytes
+                         : std::min<std::uint64_t>(4096, config.query_bytes);
+    if (static_cast<std::uint64_t>(request.text.size()) > cap) {
+        throw Failure{"service.query_bytes",
+            "原始查询字节超限",
+            protocol::ErrorStatus::resource_limit};
+    }
+    auto canonical = is_search || request.normalize_key
+                         ? take(text::normalize_utf8(request.text, {cap, cap}))
+                         : request.text;
+    // 输出上限取 config.output_bytes 与 task.body_limit() 的较小值；同一请求不同有效上限不能共键
+    auto params =
+        is_search
+            ? nlohmann::json::array({request.top_k,
+                  request.mode == query::QueryMode::all,
+                  request.summary_window,
+                  request.summary_context,
+                  output_limit})
+            : nlohmann::json::array({request.top_k, request.normalize_key, output_limit});
+    // 版本身份可回滚/复用；完整清单绑定六载荷与全部响应元数据，防止旧计算写串库。
+    constexpr auto identity_limit = std::numeric_limits<std::uint64_t>::max();
+    const auto canonical_manifest = take(snapshot::serialize_manifest(
+        *reader.manifest(), {identity_limit, identity_limit, identity_limit}));
+    params.push_back(take(snapshot::sha256_bytes(canonical_manifest)));
+    return cache::CacheKey{reader.manifest()->snapshot.value(),
+        is_search ? cache::Operation::search : cache::Operation::suggest,
+        std::move(canonical),
+        params.dump()};
 }
 
 // 计算 UTF-8 文本的 Unicode 标量数
@@ -561,12 +608,20 @@ void render_suggest(JsonWriter &out,
 } // namespace
 
 struct SearchService::Impl final {
-    Impl(SearchServiceConfig selected, snapshot::SnapshotReader loaded, Pipeline resources)
-        : config(std::move(selected)), reader(std::move(loaded)), pipeline(std::move(resources)) {}
+    Impl(SearchServiceConfig selected,
+        std::unique_ptr<snapshot::SnapshotManager> manager,
+        Pipeline resources)
+        : config(std::move(selected)),
+          snapshots(std::move(manager)),
+          pipeline(std::move(resources)),
+          cache(cache::LruConfig{config.cache}) {}
 
-    SearchServiceConfig config;      // 启动时固定的服务配置
-    snapshot::SnapshotReader reader; // 拥有完整只读快照
-    Pipeline pipeline;               // 固定分词资源与资源摘要
+    SearchServiceConfig config;                           // 启动时固定的服务配置
+    std::unique_ptr<snapshot::SnapshotManager> snapshots; // 管理当前只读快照
+    Pipeline pipeline;                                    // 固定分词资源与资源摘要
+    cache::VersionedLru cache;                            // 带版本与清单 SHA 的查询缓存
+    bool loading_stopped = false;                         // 仅控制者访问；停止后不重建 Loader
+    std::unique_ptr<snapshot::SnapshotLoader> loader;     // 最后声明，先 join 再销毁借用的 Manager
 };
 
 SearchService::SearchService(std::unique_ptr<Impl> state) noexcept : state_(std::move(state)) {}
@@ -578,10 +633,10 @@ base::Result<std::unique_ptr<SearchService>> SearchService::create(SearchService
     if (auto error = validate_config(config)) {
         return Output::failure(std::move(*error));
     }
-    auto reader = snapshot::SnapshotReader::open(
+    auto snapshots = snapshot::SnapshotManager::open(
         config.parent, base::SnapshotVersion{config.version}, read_limits(config));
-    if (!reader) {
-        return Output::failure(std::move(reader).error());
+    if (!snapshots) {
+        return Output::failure(std::move(snapshots).error());
     }
     auto pipeline = make_pipeline(config);
     if (!pipeline) {
@@ -591,23 +646,61 @@ base::Result<std::unique_ptr<SearchService>> SearchService::create(SearchService
         return Output::failure(std::move(*error));
     }
     auto state = std::make_unique<Impl>(
-        std::move(config), std::move(reader).value(), std::move(pipeline).value());
+        std::move(config), std::move(snapshots).value(), std::move(pipeline).value());
     return Output::success(std::unique_ptr<SearchService>(new SearchService(std::move(state))));
 }
 
-SearchServiceResult SearchService::execute(const SearchTask &task) const {
+SearchServiceResult SearchService::execute(const SearchTask &task,
+    CacheObservation *observation,
+    std::optional<std::uint64_t> *snapshot_version) const {
+    const auto observe = [observation](CacheObservation value) noexcept {
+        if (observation != nullptr) {
+            *observation = value;
+        }
+    };
+    observe(CacheObservation::not_checked);
+    if (snapshot_version != nullptr) {
+        snapshot_version->reset();
+    }
     if (!task.valid()) {
         return protocol::ErrorStatus::invalid_request;
     }
     try {
+        // 每次调用持有同一完整快照；响应头、版本缓存键和计算共享其生命期。
+        const auto snapshot = state_->snapshots->current();
+        const auto &reader = *snapshot;
+        if (snapshot_version != nullptr) {
+            *snapshot_version = reader.manifest()->snapshot.value();
+        }
         const auto parsed = parse_business_request(*task.request(), state_->config.max_k);
         if (!parsed) {
             return protocol::ErrorStatus::invalid_request;
         }
         const auto cap = std::min<std::uint64_t>(
             state_->config.output_bytes, static_cast<std::uint64_t>(task.body_limit()));
+        std::optional<cache::CacheKey> key;
+        if (state_->config.cache.capacity == 0) {
+            observe(CacheObservation::disabled);
+        } else {
+            try {
+                key = make_cache_key(state_->config, *parsed, reader, cap);
+            } catch (const std::bad_alloc &) {
+                observe(CacheObservation::unavailable);
+            }
+            if (key) {
+                observe(CacheObservation::miss);
+                try {
+                    if (auto hit = state_->cache.get(*key)) {
+                        observe(CacheObservation::hit);
+                        return std::move(*hit);
+                    }
+                } catch (const std::bad_alloc &) {
+                    // 缓存分配失败不使已完成或可完成的业务变成错误。
+                    observe(CacheObservation::unavailable);
+                }
+            }
+        }
         JsonWriter out(cap);
-        const auto &reader = state_->reader;
         write_header(out, *parsed, *reader.manifest());
         if (parsed->kind == RequestKind::search) {
             render_search(out, *parsed, state_->config, reader, *state_->pipeline.value);
@@ -615,14 +708,96 @@ SearchServiceResult SearchService::execute(const SearchTask &task) const {
             render_suggest(out, *parsed, state_->config, reader);
         }
         out.raw("}");
+        if (key) {
+            try {
+                (void)state_->cache.put(*key, out.bytes());
+            } catch (const std::bad_alloc &) {
+                // 可选缓存分配失败不使已完成业务变成错误。
+            }
+        }
         return out.bytes();
     } catch (const Failure &failure) {
         return failure.status;
     }
 }
 
-const snapshot::SnapshotReader &SearchService::snapshot() const noexcept {
-    return state_->reader;
+snapshot::SnapshotHandle SearchService::current_snapshot() const noexcept {
+    return state_->snapshots->current();
+}
+
+snapshot::SnapshotPublishResult SearchService::publish_candidate(
+    snapshot::SnapshotHandle candidate) noexcept {
+    return state_->snapshots->publish_candidate(std::move(candidate));
+}
+
+base::Result<snapshot::SnapshotLoadRequest> SearchService::candidate_request(
+    std::uint64_t version) const {
+    using Output = base::Result<snapshot::SnapshotLoadRequest>;
+    try {
+        return Output::success(snapshot::SnapshotLoadRequest{
+            state_->config.parent,
+            base::SnapshotVersion{version},
+            read_limits(state_->config)});
+    } catch (const std::bad_alloc &) {
+        return Output::failure({"加载请求分配失败", "service.load_request"});
+    }
+}
+
+bool SearchService::compatible(
+    const snapshot::SnapshotHandle &candidate) const noexcept {
+    const auto current = state_->snapshots->current();
+    if (!candidate || !candidate->manifest() || !current || !current->manifest()) {
+        return false;
+    }
+    const auto &a = *current->manifest();
+    const auto &b = *candidate->manifest();
+    return a.search_provenance.config_sha256 == b.search_provenance.config_sha256
+           && a.recommendation_provenance.config_sha256
+                  == b.recommendation_provenance.config_sha256;
+}
+
+snapshot::SnapshotLoadSubmit SearchService::try_load_candidate(
+    snapshot::SnapshotLoadRequest request) {
+    if (state_->loading_stopped) {
+        return snapshot::SnapshotLoadSubmit::stopped;
+    }
+    if (!state_->loader) {
+        state_->loader = std::make_unique<snapshot::SnapshotLoader>(*state_->snapshots);
+    }
+    return state_->loader->try_submit(std::move(request));
+}
+
+std::optional<snapshot::SnapshotLoadCompletion>
+SearchService::take_loaded_candidate() {
+    return state_->loader ? state_->loader->take_completed() : std::nullopt;
+}
+
+void SearchService::stop_loading() {
+    state_->loading_stopped = true;
+    if (state_->loader) {
+        state_->loader->join();
+    }
+}
+
+std::string SearchService::server_info() const {
+    const auto &config = state_->config;
+    const auto snapshot = state_->snapshots->current();
+    const auto *manifest = snapshot ? snapshot->manifest() : nullptr;
+    if (manifest == nullptr) {
+        throw std::logic_error{"search service manifest missing"};
+    }
+    return nlohmann::json{{"schema_version", 1},
+        {"command", "SERVER_INFO"},
+        {"protocol_version", 1},
+        {"snapshot_version", std::to_string(manifest->snapshot.value())},
+        {"build_version", manifest->build_version},
+        {"commands", {"PING", "SERVER_INFO", "SEARCH", "SUGGEST"}},
+        {"limits",
+            {{"max_body_bytes", config.output_bytes},
+                {"max_query_bytes", config.query_bytes},
+                {"max_top_k", config.max_k}}},
+        {"cache_enabled", config.cache.capacity != 0}}
+        .dump();
 }
 
 const text::TextPipeline &SearchService::pipeline() const noexcept {
@@ -630,11 +805,15 @@ const text::TextPipeline &SearchService::pipeline() const noexcept {
 }
 
 std::uint64_t SearchService::index_version() const noexcept {
-    return state_->reader.manifest()->snapshot.value();
+    return state_->snapshots->current()->manifest()->snapshot.value();
 }
 
 const SearchServiceConfig &SearchService::config() const noexcept {
     return state_->config;
+}
+
+cache::LruStats SearchService::cache_stats() const {
+    return state_->cache.stats();
 }
 
 } // namespace finch::service

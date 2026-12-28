@@ -31,6 +31,7 @@ struct ServerSettings final {
     std::string listen_address = "127.0.0.1"; // 数值 IPv4/IPv6，地址族由冒号推导
     std::uint64_t run_ms = 0;              // [0,86400000]；0 等待停止信号
     std::int64_t shutdown_ms = 1000;       // [0,86400000] 网络排空期限
+    std::string version_file;              // 可选控制文件；非空才启用 SIGUSR1 热加载
 };
 
 /**

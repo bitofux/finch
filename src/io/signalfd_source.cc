@@ -20,31 +20,35 @@ namespace finch::io {
 
 namespace {
 
-sigset_t managed_set() noexcept {
+sigset_t managed_set(bool include_reload) noexcept {
     sigset_t set;
     ::sigemptyset(&set);
     ::sigaddset(&set, SIGINT);
     ::sigaddset(&set, SIGTERM);
+    if (include_reload) {
+        ::sigaddset(&set, SIGUSR1);
+    }
     return set;
 }
 
 } // namespace
 
-std::error_code block_termination_signals() noexcept {
-    const auto set = managed_set();
+std::error_code block_termination_signals(bool include_reload) noexcept {
+    const auto set = managed_set(include_reload);
     // pthread 接口直接返回错误码，不读取可能过期的 errno
     return base::errno_code(::pthread_sigmask(SIG_BLOCK, &set, nullptr));
 }
 
-FdResult create_termination_signalfd() noexcept {
+FdResult create_termination_signalfd(bool include_reload) noexcept {
     sigset_t current;
     if (const int error = ::pthread_sigmask(SIG_BLOCK, nullptr, &current)) {
         return base::errno_code(error);
     }
-    if (::sigismember(&current, SIGINT) != 1 || ::sigismember(&current, SIGTERM) != 1) {
+    if (::sigismember(&current, SIGINT) != 1 || ::sigismember(&current, SIGTERM) != 1
+        || (include_reload && ::sigismember(&current, SIGUSR1) != 1)) {
         return base::errno_code(EINVAL);
     }
-    const auto set = managed_set();
+    const auto set = managed_set(include_reload);
     const int fd = ::signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
     if (fd < 0) {
         return base::errno_code(errno);
@@ -53,8 +57,8 @@ FdResult create_termination_signalfd() noexcept {
 }
 
 SignalFdDrainResult drain_termination_signalfd(
-    int stable_fd, std::size_t max_attempts) noexcept {
-    SignalFdDrainResult result{SignalFdDrainState::failed, 0, 0, {}};
+    int stable_fd, std::size_t max_attempts, bool include_reload) noexcept {
+    SignalFdDrainResult result{SignalFdDrainState::failed, 0, 0, 0, {}};
     if (stable_fd < 0) {
         result.error = base::errno_code(EBADF);
         return result;
@@ -67,6 +71,10 @@ SignalFdDrainResult drain_termination_signalfd(
         signalfd_siginfo record{};
         const auto bytes = ::read(stable_fd, &record, sizeof(record));
         if (bytes == static_cast<ssize_t>(sizeof(record))) {
+            if (include_reload && record.ssi_signo == SIGUSR1) {
+                ++result.reload_records;
+                continue;
+            }
             if (record.ssi_signo != SIGINT && record.ssi_signo != SIGTERM) {
                 result.error = base::errno_code(EIO);
                 return result;

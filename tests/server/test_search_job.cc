@@ -12,6 +12,8 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -93,6 +95,7 @@ struct TempParent {
                        .value()
                        .substr(0, 12));
         fs::create_directories(root);
+        fs::permissions(root, fs::perms::owner_all, fs::perm_options::replace);
     }
 
     ~TempParent() {
@@ -111,10 +114,12 @@ bool publish(TempParent &parent) {
         write_limits));
 }
 
-std::unique_ptr<SearchService> make_service(const TempParent &parent) {
+std::unique_ptr<SearchService> make_service(
+    const TempParent &parent, std::size_t cache_capacity = 0) {
     SearchServiceConfig config;
     config.parent = parent.root.string();
     config.version = 42;
+    config.cache.capacity = cache_capacity;
     auto created = SearchService::create(config);
     CHECK(created);
     return std::move(created).value();
@@ -270,6 +275,47 @@ int main() {
             make_routed({0, 0, 6}, MessageType::search_request, R"({"query":"blue"})", 12));
         CHECK(submitter.try_submit(rejected) == finch::concurrency::TaskSubmitResult::closed);
         CHECK(rejected && rejected->valid());
+    }
+
+    // 5. Debug 日志记录本次缓存观察值与快照版本
+    {
+        TempParent parent;
+        CHECK(publish(parent));
+        auto service = make_service(parent, 4);
+        const auto log_path = (parent.root / "search-job.jsonl").string();
+        auto created_logger =
+            finch::observability::Logger::create(finch::observability::Level::debug, log_path);
+        CHECK(created_logger);
+        auto logger = std::move(created_logger).value();
+        auto created = finch::io::create_eventfd_wakeup();
+        CHECK(std::holds_alternative<finch::io::UniqueFd>(created));
+        auto fd = std::move(std::get<finch::io::UniqueFd>(created));
+        CompletionQueue queue(0, 4);
+        std::atomic<int> error{0};
+        finch::observability::QueryCounters metrics;
+        const auto run_job = [&](std::uint64_t id) {
+            auto job = std::make_unique<SearchJob>(*service,
+                CompletionTarget{&queue, fd.get()},
+                error,
+                logger.get(),
+                metrics,
+                std::make_unique<RoutedSearchTask>(make_routed(
+                    {0, 0, 7}, MessageType::search_request, R"({"query":"blue"})", id)));
+            job->execute();
+            CHECK(error.load() == 0);
+            CHECK(queue.try_pop() != nullptr);
+        };
+        run_job(20);
+        run_job(21);
+        logger.reset();
+        std::ifstream input(log_path, std::ios::binary);
+        const std::string text{
+            std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        CHECK(text.find("\"module\":\"cache\"") != std::string::npos);
+        CHECK(text.find("\"event\":\"cache_lookup\"") != std::string::npos);
+        CHECK(text.find("\"cache_state\":\"miss\"") != std::string::npos);
+        CHECK(text.find("\"cache_state\":\"hit\"") != std::string::npos);
+        CHECK(text.find("\"index_version\":\"42\"") != std::string::npos);
     }
 
     std::cout << "ok\n";

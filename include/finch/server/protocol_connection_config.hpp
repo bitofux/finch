@@ -20,6 +20,10 @@ namespace finch::observability {
 class Logger;
 }
 
+namespace finch::service {
+class SearchService;
+}
+
 namespace finch::server {
 
 class RoutedRequestSubmitter;
@@ -38,7 +42,8 @@ struct ProtocolConnectionConfig final {
     protocol::OutputWatermarks output{};                         // 输出水位与硬限，全 0 使用默认值
     observability::Logger *logger = nullptr;                     // 可选日志借用
     std::optional<std::uint64_t> log_index_version;              // 固定日志索引版本
-    std::string server_info_body;                                // 启动时固定的 SERVER_INFO JSON
+    std::string server_info_body;                                // 无可选动态来源时的固定 SERVER_INFO JSON
+    const service::SearchService *service_info = nullptr;        // 可选动态服务信息借用，优先于固定 Body
     std::int64_t idle_timeout_ms = 0;                            // 空闲期限毫秒，0 关闭
     std::int64_t request_timeout_ms = 0;                         // 请求期限毫秒，0 关闭
 };

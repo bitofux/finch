@@ -72,6 +72,34 @@ int main() {
     CHECK(consumed.state == SignalFdDrainState::drained);
     CHECK(consumed.records == 0);
 
+    // 5. 重载信号：未屏蔽 SIGUSR1 时预检拒绝；开启后只计入 reload_records，不当作停止信号
+    {
+        sigset_t no_usr1 = original;
+        CHECK(::sigdelset(&no_usr1, SIGUSR1) == 0);
+        CHECK(::pthread_sigmask(SIG_SETMASK, &no_usr1, nullptr) == 0);
+        CHECK(!block_termination_signals());
+        const auto refused = create_termination_signalfd(true);
+        CHECK(std::holds_alternative<std::error_code>(refused));
+        CHECK(std::get<std::error_code>(refused).value() == EINVAL);
+
+        CHECK(!block_termination_signals(true));
+        auto reload_created = create_termination_signalfd(true);
+        CHECK(std::holds_alternative<UniqueFd>(reload_created));
+        UniqueFd reload_fd{std::move(std::get<UniqueFd>(reload_created))};
+        CHECK(::kill(::getpid(), SIGUSR1) == 0);
+        CHECK(::kill(::getpid(), SIGTERM) == 0);
+        const auto mixed = drain_termination_signalfd(reload_fd.get(), 64, true);
+        CHECK(mixed.state == SignalFdDrainState::drained);
+        CHECK(mixed.reload_records == 1);
+        CHECK(mixed.records == 1 && mixed.signal_number == SIGTERM);
+
+        // 默认模式下读到 SIGUSR1 是协议错误
+        CHECK(::kill(::getpid(), SIGUSR1) == 0);
+        const auto unexpected = drain_termination_signalfd(reload_fd.get());
+        CHECK(unexpected.state == SignalFdDrainState::failed);
+        CHECK(unexpected.error.value() == EIO);
+    }
+
     CHECK(::pthread_sigmask(SIG_SETMASK, &original, nullptr) == 0);
     std::cout << "ok\n";
     return 0;

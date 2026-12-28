@@ -89,6 +89,8 @@ int main() {
         CHECK(s.server.listen.backlog == 128);
         CHECK(s.run_ms == 0);
         CHECK(s.shutdown_ms == 1000);
+        CHECK(s.service.cache.capacity == 0);
+        CHECK(s.version_file.empty());
     }
 
     // 2. 文件全字段与前后 CLI 覆盖；监听地址绑定源字符串
@@ -106,6 +108,8 @@ int main() {
             "user_dictionary":"user","stopwords":"stop",
             "max_query_bytes":20,"max_top_k":2,"max_work":999,"max_output_bytes":123,
             "max_snapshot_bytes":5678,"max_resource_bytes":2345,
+            "cache_capacity":8,"cache_bytes":4096,"cache_max_value_bytes":1024,
+            "version_file":"ctl",
             "tcp_no_delay":true,"reuse_address":true,
             "log_level":"debug","log_file":"new-log","log_max_bytes":4096,"log_max_files":2})");
         auto loaded = load_server_settings(
@@ -158,6 +162,10 @@ int main() {
         CHECK(copied.service.output_bytes == 123);
         CHECK(copied.service.snapshot_bytes == 5678);
         CHECK(copied.service.resource_bytes == 2345);
+        CHECK(copied.service.cache.capacity == 8);
+        CHECK(copied.service.cache.bytes == 4096);
+        CHECK(copied.service.cache.max_value_bytes == 1024);
+        CHECK(copied.version_file == "ctl");
     }
 
     // 3. IPv4 默认绑定与后续 CLI 覆盖
@@ -193,6 +201,13 @@ int main() {
         }
         expect_context({"--snapshot", "p", "--version", "1", "--port", "-1"}, "config.value");
         expect_context({"--snapshot", "p", "--version", "1", "--run-ms", "86400001"},
+            "config.value");
+        expect_context({"--snapshot", "p", "--version", "1", "--cache-capacity", "4097"},
+            "config.value");
+        expect_context({"--snapshot", "p", "--version", "1", "--cache-bytes", "0"},
+            "config.value");
+        expect_context({"--snapshot", "p", "--version", "1", "--cache-bytes", "100",
+                            "--cache-max-value-bytes", "101"},
             "config.value");
         expect_context({"--snapshot", "p", "--version", "1", "--tcp-no-delay", "true"},
             "config.value");

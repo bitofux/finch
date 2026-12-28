@@ -35,6 +35,7 @@ struct OnlineReactorConfig final {
     std::size_t accept_attempt_budget = 16; // 每轮 accept4 尝试上限，范围 [1,1024]
     bool tcp_no_delay = false;              // 新接入 socket 是否设置 TCP_NODELAY
     bool termination_signals = false;       // 创建 worker 前由调用者屏蔽 INT/TERM
+    bool reload_signal = false;             // 同一 signalfd 额外接管 SIGUSR1，需 termination_signals
 };
 
 /**
@@ -94,6 +95,45 @@ public:
 
     // 创建线程串行观察首个 SIGINT/SIGTERM；0 表示尚未收到
     [[nodiscard]] int shutdown_signal() const noexcept;
+
+    /**
+     * 创建线程取走并清零自上次调用起收到的重新加载通知数；通知不等于加载结果，不停止服务。
+     */
+    [[nodiscard]] std::size_t take_reload_requests() noexcept;
+
+    /**
+     * 创建线程为指定版本构造加载请求，沿服务的快照目录与预算。
+     */
+    [[nodiscard]] base::Result<snapshot::SnapshotLoadRequest> snapshot_request(
+        std::uint64_t version) const;
+
+    /**
+     * 候选与当前快照的搜索/推荐配置摘要都一致时才相容。
+     */
+    [[nodiscard]] bool snapshot_compatible(
+        const snapshot::SnapshotHandle &candidate) const noexcept;
+
+    /**
+     * 创建线程提交拥有加载请求；已停止或进入 shutdown 时返回 stopped。
+     */
+    [[nodiscard]] snapshot::SnapshotLoadSubmit try_load_snapshot(
+        snapshot::SnapshotLoadRequest request);
+
+    /**
+     * 创建线程取加载完成值；停止后仍可取。
+     */
+    [[nodiscard]] std::optional<snapshot::SnapshotLoadCompletion> take_loaded_snapshot();
+
+    /**
+     * 创建线程取当前拥有句柄，可保存为回滚目标。
+     */
+    [[nodiscard]] snapshot::SnapshotHandle current_snapshot() const noexcept;
+
+    /**
+     * 创建线程显式发布完整候选；已停止或进入 shutdown 时返回 ECANCELED。
+     */
+    [[nodiscard]] base::SysResult<snapshot::SnapshotPublishResult> publish_snapshot(
+        snapshot::SnapshotHandle candidate) noexcept;
 
     /**
      * 推进一轮有限工作：接入、连接 I/O、期限检查、Completion 应用和指标采样。

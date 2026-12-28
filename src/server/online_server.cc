@@ -27,8 +27,6 @@
 #include <utility>
 #include <variant>
 
-#include <nlohmann/json.hpp>
-
 #include <finch/base/sys_result.hpp>
 #include <finch/io/deadline_timer.hpp>
 #include <finch/io/epoll_ops.hpp>
@@ -64,27 +62,6 @@ void increment_counter(std::size_t &value) noexcept {
     }
 }
 
-// 构造启动时固定的 SERVER_INFO JSON
-std::string make_server_info(const service::SearchService &service) {
-    const auto &config = service.config();
-    const auto *manifest = service.snapshot().manifest();
-    if (manifest == nullptr) {
-        throw std::logic_error{"search service manifest missing"};
-    }
-    return nlohmann::json{{"schema_version", 1},
-        {"command", "SERVER_INFO"},
-        {"protocol_version", 1},
-        {"snapshot_version", std::to_string(manifest->snapshot.value())},
-        {"build_version", manifest->build_version},
-        {"commands", {"PING", "SERVER_INFO", "SEARCH", "SUGGEST"}},
-        {"limits",
-            {{"max_body_bytes", config.output_bytes},
-                {"max_query_bytes", config.query_bytes},
-                {"max_top_k", config.max_k}}},
-        {"cache_enabled", false}}
-        .dump();
-}
-
 // 校验配置；非法配置在资源创建前拒绝
 void validate(const OnlineServerConfig &config) {
     const auto &listen = config.listen;
@@ -96,6 +73,8 @@ void validate(const OnlineServerConfig &config) {
         || config.completion_capacity > 65536 || !config.completion_budget
         || config.completion_budget > 1024 || connection.request_submitter
         || connection.reactor_id != 0 || connection.logger
+        || connection.service_info
+        || (config.reactor.reload_signal && !config.reactor.termination_signals)
         || connection.log_index_version || !config.reactor.accept_attempt_budget
         || config.reactor.accept_attempt_budget > 1024 || listen.backlog <= 0
         || (listen.family != io::IpFamily::v4 && listen.family != io::IpFamily::v6)
@@ -188,6 +167,7 @@ struct OnlineServer::Impl {
     bool wakeup_registered = false; // eventfd 是否已加入 epoll
     bool timer_registered = false; // timerfd 是否已加入 epoll
     bool termination_registered = false; // signalfd 是否已加入 epoll
+    std::size_t reload_requests = 0; // 创建线程累计的 SIGUSR1 通知，take 后清零
     int shutdown_signal = 0; // 首个收到的 SIGINT/SIGTERM，0 表示尚未收到
     std::chrono::steady_clock::time_point shutdown_begin{}; // 开始关闭的时间点
     std::uint64_t shutdown_us = 0; // 完整关闭屏障耗时微秒
@@ -263,7 +243,8 @@ struct OnlineServer::Impl {
         connection.reactor_id = 0;
         connection.output =
             protocol::checked_output_watermarks(connection.max_body_bytes, connection.output);
-        connection.server_info_body = make_server_info(*service);
+        connection.server_info_body.clear();
+        connection.service_info = service.get();
         connection.logger = config.logger;
         connection.log_index_version = service->index_version();
         connection.request_submitter = nullptr;
@@ -276,7 +257,7 @@ struct OnlineServer::Impl {
             0, config.completion_capacity);
         // signalfd 预检和固定网络资源先于 worker 创建
         if (reactor_config.termination_signals) {
-            termination = take(io::create_termination_signalfd());
+            termination = take(io::create_termination_signalfd(reactor_config.reload_signal));
         }
         epoll = take(io::create_epoll());
         wakeup = take(io::create_eventfd_wakeup());
@@ -318,10 +299,13 @@ struct OnlineServer::Impl {
             throw std::system_error(time.error);
         }
         if (termination) {
-            const auto signals = io::drain_termination_signalfd(termination.get());
+            const auto signals = io::drain_termination_signalfd(
+                termination.get(), io::signalfd_attempt_limit, reactor_config.reload_signal);
             if (signals.state == io::SignalFdDrainState::failed) {
                 throw std::system_error(signals.error);
             }
+            reload_requests = static_cast<std::size_t>(observability::add(
+                reload_requests, static_cast<std::uint64_t>(signals.reload_records)));
             if (!shutdown_signal) {
                 shutdown_signal = signals.signal_number;
             }
@@ -476,6 +460,8 @@ struct OnlineServer::Impl {
             core->close();
             core->observe_metrics();
         }
+        // 同一线程不再提交或发布，先永久关闭加载入口并 join 加载线程
+        service->stop_loading();
         if (pool) {
             pool->join();
         }
@@ -577,8 +563,46 @@ std::error_code OnlineServer::run_once(int timeout_ms) {
     return {};
 }
 
+std::size_t OnlineServer::take_reload_requests() noexcept {
+    return std::exchange(state_->reload_requests, 0);
+}
+
 std::error_code OnlineServer::stop() {
     return state_->stop();
+}
+
+base::Result<snapshot::SnapshotLoadRequest> OnlineServer::snapshot_request(
+    std::uint64_t version) const {
+    return state_->service->candidate_request(version);
+}
+
+bool OnlineServer::snapshot_compatible(
+    const snapshot::SnapshotHandle &candidate) const noexcept {
+    return state_->service->compatible(candidate);
+}
+
+snapshot::SnapshotLoadSubmit OnlineServer::try_load_snapshot(
+    snapshot::SnapshotLoadRequest request) {
+    if (state_->totals.stopped || state_->shutdown_started) {
+        return snapshot::SnapshotLoadSubmit::stopped;
+    }
+    return state_->service->try_load_candidate(std::move(request));
+}
+
+std::optional<snapshot::SnapshotLoadCompletion> OnlineServer::take_loaded_snapshot() {
+    return state_->service->take_loaded_candidate();
+}
+
+snapshot::SnapshotHandle OnlineServer::current_snapshot() const noexcept {
+    return state_->service->current_snapshot();
+}
+
+base::SysResult<snapshot::SnapshotPublishResult> OnlineServer::publish_snapshot(
+    snapshot::SnapshotHandle candidate) noexcept {
+    if (state_->totals.stopped || state_->shutdown_started) {
+        return base::errno_code(ECANCELED);
+    }
+    return state_->service->publish_candidate(std::move(candidate));
 }
 
 std::error_code OnlineServer::shutdown(std::int64_t timeout_ms) {
@@ -661,7 +685,10 @@ observability::Snapshot OnlineServer::metrics() const {
     }
     out.queries = state_->queries.snapshot();
     if (state_->service) {
-        const auto *manifest = state_->service->snapshot().manifest();
+        const auto cache = state_->service->cache_stats();
+        out.cache = {cache.hits, cache.misses, cache.evictions, cache.entries, cache.bytes};
+        const auto snapshot = state_->service->current_snapshot();
+        const auto *manifest = snapshot->manifest();
         if (manifest != nullptr) {
             out.index.version = manifest->snapshot.value();
             out.index.documents = manifest->search.documents;

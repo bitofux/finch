@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <new>
+#include <optional>
 #include <system_error>
 #include <utility>
 #include <variant>
@@ -37,12 +38,33 @@ void first(std::atomic<int> &error, int value) noexcept {
     (void)error.compare_exchange_strong(empty, value);
 }
 
+// 把服务观察值映射为日志缓存状态
+observability::CacheState log_cache_state(service::CacheObservation observation) noexcept {
+    using State = observability::CacheState;
+    switch (observation) {
+        case service::CacheObservation::not_checked:
+            return State::not_checked;
+        case service::CacheObservation::disabled:
+            return State::disabled;
+        case service::CacheObservation::miss:
+            return State::miss;
+        case service::CacheObservation::hit:
+            return State::hit;
+        case service::CacheObservation::unavailable:
+            return State::unavailable;
+    }
+    return State::not_checked;
+}
+
 // 记录一次查询完成日志；logger 为空时不写
 void log_query(observability::Logger *logger,
     const base::ConnectionId &route,
     std::uint64_t request_id,
     const service::SearchServiceResult &result,
-    std::uint64_t elapsed_us) {
+    std::uint64_t elapsed_us,
+    service::CacheObservation observation,
+    std::optional<std::uint64_t> index_version,
+    bool observe_cache) {
     if (logger == nullptr) {
         return;
     }
@@ -55,12 +77,25 @@ void log_query(observability::Logger *logger,
     record.connection_id = route.slot_index;
     record.generation = route.generation;
     record.request_id = request_id;
+    record.index_version = index_version;
     record.elapsed_us = elapsed_us;
     record.cache_state = observability::CacheState::not_checked;
-    if (const auto *body = std::get_if<std::string>(&result)) {
-        logger->write_query(record, *body);
-    } else if (const auto *status = std::get_if<protocol::ErrorStatus>(&result)) {
+    if (observe_cache) {
+        // 只写本次调用的局部观察值，不用共享 LRU 计数差猜命中
+        record.cache_state = log_cache_state(observation);
+        record.module = observability::Module::cache;
+        record.event = observability::Event::cache_lookup;
+        logger->write(record);
+        record.module = observability::Module::worker;
+        record.event = observability::Event::query_finished;
+        if (const auto *body = std::get_if<std::string>(&result)) {
+            logger->write_query(record, *body);
+        }
+    }
+    if (const auto *status = std::get_if<protocol::ErrorStatus>(&result)) {
         record.level = observability::Level::warn;
+        record.module = observability::Module::worker;
+        record.event = observability::Event::query_finished;
         record.code = observability::Code::business_error;
         record.native_error = static_cast<int>(*status);
         logger->write(record);
@@ -128,10 +163,16 @@ void SearchJob::run() {
     const auto request_id = request->request_id;
 
     // 服务异常映射为固定内部错误，不递归构造第二个错误
+    const auto observe_cache =
+        logger_ != nullptr && logger_->enabled(observability::Level::debug);
+    service::CacheObservation observation = service::CacheObservation::not_checked;
+    std::optional<std::uint64_t> index_version;
     const auto begin = std::chrono::steady_clock::now();
     service::SearchServiceResult result = protocol::ErrorStatus::internal_error;
     try {
-        result = service_.execute(*task_->payload());
+        result = service_.execute(*task_->payload(),
+            observe_cache ? &observation : nullptr,
+            logger_ != nullptr ? &index_version : nullptr);
     } catch (...) {
         result = protocol::ErrorStatus::internal_error;
     }
@@ -143,7 +184,14 @@ void SearchJob::run() {
     metrics_.record(search ? observability::QueryKind::search : observability::QueryKind::suggest,
         elapsed_us,
         std::holds_alternative<std::string>(result));
-    log_query(logger_, route, request_id, result, elapsed_us);
+    log_query(logger_,
+        route,
+        request_id,
+        result,
+        elapsed_us,
+        observation,
+        index_version,
+        observe_cache);
 
     auto built =
         std::holds_alternative<std::string>(result)

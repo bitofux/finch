@@ -35,6 +35,7 @@
 #include <finch/server/reactor_report.hpp>
 #include <finch/server/search_job.hpp>
 #include <finch/service/routed_payload.hpp>
+#include <finch/service/search_service.hpp>
 #include <finch/service/search_task.hpp>
 
 namespace finch::server {
@@ -406,7 +407,7 @@ class ProtocolConnectionCore::Impl final {
         if (read.body_error || request.message_type != MessageType::ping) {
             bool server_info = false;
             if (!read.body_error && request.message_type == MessageType::server_info_request
-                && !config_.server_info_body.empty()) {
+                && (config_.service_info || !config_.server_info_body.empty())) {
                 const auto parsed = nlohmann::json::parse(request.body, nullptr, false);
                 server_info = !parsed.is_discarded() && parsed.is_object() && parsed.empty();
             }
@@ -417,8 +418,14 @@ class ProtocolConnectionCore::Impl final {
                         ? protocol::ErrorStatus::resource_limit
                         : protocol::ErrorStatus::invalid_request);
             }
+            std::string dynamic;
+            std::string_view body = config_.server_info_body;
+            if (config_.service_info != nullptr) {
+                dynamic = config_.service_info->server_info();
+                body = dynamic;
+            }
             const auto response =
-                protocol::make_response(request, config_.server_info_body, config_.max_body_bytes);
+                protocol::make_response(request, body, config_.max_body_bytes);
             if (std::holds_alternative<protocol::ProtocolError>(response)) {
                 return respond_error(slot, request, protocol::ErrorStatus::resource_limit);
             }

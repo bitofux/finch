@@ -20,6 +20,7 @@
 
 #include <finch/io/signalfd_source.hpp>
 #include <finch/server/server_settings.hpp>
+#include <finch/server/snapshot_reloader.hpp>
 
 namespace {
 
@@ -43,6 +44,8 @@ constexpr const char *help =
 --user-dictionary 文件 --hmm on|off（中文资源须与索引快照相容）
 --max-query-bytes 1..65536 --max-top-k 1..100 --max-work 1..50000000
 --max-output-bytes 1..1048576 --max-snapshot-bytes 1..536870912 --max-resource-bytes 1..16777216
+--cache-capacity 0..4096（默认 0 关闭） --cache-bytes 1..67108864 --cache-max-value-bytes 1..1048576
+--version-file 控制文件（内容为目标版本号；配置后收到 SIGUSR1 才热加载，默认不启用）
 --help 显示帮助
 )";
 
@@ -83,7 +86,9 @@ int main(int argc, char **argv) {
         }
         auto settings = std::move(configured).value();
         // 在任何线程和资源创建前建立继承策略；此后 pending 信号不会恢复默认动作
-        if (const auto error = finch::io::block_termination_signals()) {
+        // 配置了 version_file 才额外接管 SIGUSR1，否则保持原有信号集合
+        const bool hot_reload = !settings.version_file.empty();
+        if (const auto error = finch::io::block_termination_signals(hot_reload)) {
             std::cerr << "终止信号屏蔽失败，errno=" << error.value() << '\n';
             return 1;
         }
@@ -105,6 +110,8 @@ int main(int argc, char **argv) {
         auto config = finch::server::online_config(settings);
         config.logger = logger.get();
         config.reactor.termination_signals = true;
+        config.reactor.reload_signal = hot_reload;
+        const auto version_file = settings.version_file;
         const auto duration = settings.run_ms;
         const auto shutdown_ms = settings.shutdown_ms;
         const auto log_off = settings.log.level == Level::off;
@@ -134,6 +141,12 @@ int main(int argc, char **argv) {
         std::cout.flush();
         if (!std::cout) {
             return 3;
+        }
+
+        std::unique_ptr<finch::server::SnapshotReloader> reloader;
+        if (hot_reload) {
+            reloader = std::make_unique<finch::server::SnapshotReloader>(
+                *server, version_file, logger.get());
         }
 
         std::uint64_t metric_sample = 0;
@@ -167,6 +180,12 @@ int main(int argc, char **argv) {
             }
             if (server->shutdown_signal() != 0) {
                 break;
+            }
+            if (reloader) {
+                for (auto n = server->take_reload_requests(); n != 0; --n) {
+                    reloader->request();
+                }
+                reloader->poll();
             }
             const auto sampled = std::chrono::steady_clock::now();
             if (sampled - last_metrics >= std::chrono::seconds(1)) {

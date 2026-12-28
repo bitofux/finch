@@ -263,6 +263,22 @@ const Field fields[] = {
     integer("max_resource_bytes", 1, 16777216, [](ServerSettings &s, std::uint64_t n) {
         s.service.resource_bytes = n;
         return Output::success();
+    }),
+    integer("cache_capacity", 0, 4096, [](ServerSettings &s, std::uint64_t n) {
+        s.service.cache.capacity = n;
+        return Output::success();
+    }),
+    integer("cache_bytes", 1, 67108864, [](ServerSettings &s, std::uint64_t n) {
+        s.service.cache.bytes = n;
+        return Output::success();
+    }),
+    integer("cache_max_value_bytes", 1, 1048576, [](ServerSettings &s, std::uint64_t n) {
+        s.service.cache.max_value_bytes = n;
+        return Output::success();
+    }),
+    text("version_file", [](ServerSettings &s, const std::string &v) {
+        s.version_file = v;
+        return Output::success();
     })};
 
 const Field *find_field(std::string_view key) {
@@ -419,6 +435,10 @@ base::Result<ServerSettings> load_server_settings(
             settings.server.connection.max_body_bytes, settings.server.connection.output);
     } catch (const std::invalid_argument &) {
         return Result::failure({"输出水位不相容", "config.value"});
+    }
+    const auto &cache = settings.service.cache;
+    if (cache.max_value_bytes > cache.bytes) {
+        return Result::failure({"缓存单值上限不能超过总字节预算", "config.value"});
     }
     return Result::success(std::move(settings));
 }

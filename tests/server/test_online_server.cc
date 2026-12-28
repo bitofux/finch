@@ -10,6 +10,7 @@
 
 #include <arpa/inet.h>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <filesystem>
@@ -18,6 +19,7 @@
 #include <pthread.h>
 #include <string>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <variant>
@@ -49,6 +51,8 @@ using finch::io::UniqueFd;
 using finch::service::SearchService;
 using finch::service::SearchServiceConfig;
 using finch::snapshot::sha256_bytes;
+using finch::snapshot::SnapshotLoadCompletion;
+using finch::snapshot::SnapshotLoadSubmit;
 using finch::snapshot::SnapshotMetadata;
 using finch::snapshot::SnapshotWriteLimits;
 using finch::snapshot::write_snapshot;
@@ -83,10 +87,12 @@ Fixture make_fixture() {
     return {std::move(records), std::move(weighted).value(), std::move(rec).value()};
 }
 
-SnapshotMetadata metadata(std::uint64_t version) {
+SnapshotMetadata metadata(std::uint64_t version,
+    const std::string &build_version = "test-build-1",
+    const std::string &search_config = "search-config") {
     return {SnapshotVersion{version},
-        "test-build-1",
-        {sha256_bytes("search-input").value(), sha256_bytes("search-config").value()},
+        build_version,
+        {sha256_bytes("search-input").value(), sha256_bytes(search_config).value()},
         {sha256_bytes("recommendation-input").value(),
             sha256_bytes("recommendation-config").value()}};
 }
@@ -109,14 +115,30 @@ struct TempParent {
     }
 };
 
-bool publish(TempParent &parent) {
+bool publish(TempParent &parent,
+    std::uint64_t version = 42,
+    const std::string &build_version = "test-build-1",
+    const std::string &search_config = "search-config") {
     auto fixture = make_fixture();
     return static_cast<bool>(write_snapshot(parent.root.string(),
         fixture.records,
         fixture.search,
         fixture.recommendation,
-        metadata(42),
+        metadata(version, build_version, search_config),
         write_limits));
+}
+
+SnapshotLoadCompletion wait_completion(OnlineServer &server) {
+    for (int i = 0; i < 5000; ++i) {
+        if (auto result = server.take_loaded_snapshot()) {
+            return std::move(*result);
+        }
+        const auto ignored = server.run_once(0);
+        (void)ignored;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(false);
+    return {};
 }
 
 std::unique_ptr<SearchService> make_service(const TempParent &parent) {
@@ -258,6 +280,13 @@ int main() {
         auto id_invalid = OnlineServer::create(std::move(id_service), id_config);
         CHECK(std::holds_alternative<std::error_code>(id_invalid));
         CHECK(std::get<std::error_code>(id_invalid).value() == EINVAL);
+
+        auto info_service = make_service(parent);
+        OnlineServerConfig info_config;
+        info_config.connection.service_info = info_service.get();
+        auto info_invalid = OnlineServer::create(std::move(info_service), info_config);
+        CHECK(std::holds_alternative<std::error_code>(info_invalid));
+        CHECK(std::get<std::error_code>(info_invalid).value() == EINVAL);
 
         auto request_service = make_service(parent);
         OnlineServerConfig request_config;
@@ -524,6 +553,141 @@ int main() {
         CHECK(metrics.shutdown.drain_timeouts == 1);
         CHECK(!server->shutdown(-1));
         CHECK(!server->stop());
+    }
+
+    // 7. G5 快照控制：提交/忙/取完成/相容检查/显式发布/停止后拒绝
+    {
+        TempParent versions;
+        CHECK(publish(versions, 42));
+        CHECK(publish(versions, 43, "test-build-2"));
+        CHECK(publish(versions, 44, "test-build-3", "different-search-config"));
+
+        auto config = [&versions] {
+            auto service_config = SearchServiceConfig{};
+            service_config.parent = versions.root.string();
+            service_config.version = 42;
+            return service_config;
+        };
+        auto created_service = SearchService::create(config());
+        CHECK(created_service);
+        OnlineServerConfig server_config;
+        server_config.workers = 1;
+        server_config.connection.max_connections = 4;
+        auto created =
+            OnlineServer::create(std::move(created_service.value()), server_config);
+        CHECK(std::holds_alternative<std::unique_ptr<OnlineServer>>(created));
+        auto server = std::move(std::get<std::unique_ptr<OnlineServer>>(created));
+        CHECK(server->current_snapshot()->manifest()->snapshot == SnapshotVersion{42});
+        CHECK(!server->take_loaded_snapshot());
+        CHECK(!server->snapshot_compatible(nullptr));
+
+        UniqueFd client = connect_local(server->port());
+        send_all(client.get(), wire(2, 0, 70, "{}"));
+        const auto info42 = wait_response(*server, client.get());
+        CHECK(info42.find("\"snapshot_version\":\"42\"") != std::string::npos);
+
+        const auto request43 = server->snapshot_request(43);
+        CHECK(request43);
+        CHECK(request43.value().version == SnapshotVersion{43});
+        CHECK(server->try_load_snapshot(request43.value()) == SnapshotLoadSubmit::accepted);
+        CHECK(server->try_load_snapshot(request43.value()) == SnapshotLoadSubmit::busy);
+        auto loaded43 = wait_completion(*server);
+        CHECK(loaded43.requested_version == 43);
+        CHECK(loaded43.report && !loaded43.exception && loaded43.report->outcome);
+        const auto candidate43 = loaded43.report->outcome.value();
+        CHECK(server->snapshot_compatible(candidate43));
+        CHECK(server->current_snapshot()->manifest()->snapshot == SnapshotVersion{42});
+        CHECK(server->publish_snapshot(candidate43)
+              == finch::base::SysResult<finch::snapshot::SnapshotPublishResult>{
+                  finch::snapshot::SnapshotPublishResult::published});
+        CHECK(server->publish_snapshot(candidate43)
+              == finch::base::SysResult<finch::snapshot::SnapshotPublishResult>{
+                  finch::snapshot::SnapshotPublishResult::unchanged});
+        CHECK(server->current_snapshot()->manifest()->snapshot == SnapshotVersion{43});
+        CHECK(server->metrics().index.version == 43);
+        send_all(client.get(), wire(2, 0, 71, "{}"));
+        const auto info43 = wait_response(*server, client.get());
+        CHECK(info43.find("\"snapshot_version\":\"43\"") != std::string::npos);
+        CHECK(info43.find("\"build_version\":\"test-build-2\"") != std::string::npos);
+
+        const auto request44 = server->snapshot_request(44);
+        CHECK(request44);
+        CHECK(server->publish_snapshot(nullptr)
+              == finch::base::SysResult<finch::snapshot::SnapshotPublishResult>{
+                  finch::snapshot::SnapshotPublishResult::invalid_candidate});
+        CHECK(server->try_load_snapshot(request44.value()) == SnapshotLoadSubmit::accepted);
+        CHECK(server->try_load_snapshot(request44.value()) == SnapshotLoadSubmit::busy);
+        // 停止后仍可取已完成值，但新提交与发布均被拒绝
+        CHECK(!server->stop());
+        const auto loaded44 = server->take_loaded_snapshot();
+        CHECK(loaded44 && loaded44->requested_version == 44);
+        CHECK(loaded44 && loaded44->report && loaded44->report->outcome);
+        CHECK(loaded44 && !server->snapshot_compatible(loaded44->report->outcome.value()));
+        CHECK(server->try_load_snapshot(request44.value()) == SnapshotLoadSubmit::stopped);
+        const auto publish_stopped = server->publish_snapshot(candidate43);
+        CHECK(std::holds_alternative<std::error_code>(publish_stopped));
+        CHECK(std::get<std::error_code>(publish_stopped).value() == ECANCELED);
+        CHECK(server->current_snapshot()->manifest()->snapshot == SnapshotVersion{43});
+    }
+
+    // 8. G5 shutdown 后拒绝新加载与发布，完成值仍可取
+    {
+        auto service = make_service(parent);
+        OnlineServerConfig config;
+        config.workers = 1;
+        auto created = OnlineServer::create(std::move(service), config);
+        CHECK(std::holds_alternative<std::unique_ptr<OnlineServer>>(created));
+        auto server = std::move(std::get<std::unique_ptr<OnlineServer>>(created));
+        const auto request42 = server->snapshot_request(42);
+        CHECK(request42);
+        CHECK(server->try_load_snapshot(request42.value()) == SnapshotLoadSubmit::accepted);
+        CHECK(!server->shutdown(0));
+        CHECK(server->try_load_snapshot(request42.value()) == SnapshotLoadSubmit::stopped);
+        CHECK(std::holds_alternative<std::error_code>(
+            server->publish_snapshot(server->current_snapshot())));
+        CHECK(std::get<std::error_code>(
+                  server->publish_snapshot(server->current_snapshot()))
+                  .value()
+              == ECANCELED);
+        const auto done = server->take_loaded_snapshot();
+        CHECK(done && done->requested_version == 42);
+    }
+
+    // 9. G6.2 SIGUSR1 只累计重载通知，不改变停止信号
+    {
+        sigset_t original;
+        CHECK(::pthread_sigmask(SIG_BLOCK, nullptr, &original) == 0);
+        CHECK(!finch::io::block_termination_signals(true));
+
+        auto service = make_service(parent);
+        OnlineServerConfig config;
+        config.workers = 1;
+        config.reactor.termination_signals = true;
+        config.reactor.reload_signal = true;
+        auto created = OnlineServer::create(std::move(service), config);
+        CHECK(std::holds_alternative<std::unique_ptr<OnlineServer>>(created));
+        auto server = std::move(std::get<std::unique_ptr<OnlineServer>>(created));
+        CHECK(server->take_reload_requests() == 0);
+
+        CHECK(::kill(::getpid(), SIGUSR1) == 0);
+        std::size_t received = 0;
+        for (int i = 0; i < 200 && received == 0; ++i) {
+            CHECK(!server->run_once(5));
+            received += server->take_reload_requests();
+        }
+        CHECK(received == 1);
+        CHECK(server->shutdown_signal() == 0);
+        CHECK(server->take_reload_requests() == 0);
+        CHECK(!server->stop());
+        CHECK(::pthread_sigmask(SIG_SETMASK, &original, nullptr) == 0);
+
+        // reload_signal 必须与 termination_signals 同时开启
+        auto invalid_service = make_service(parent);
+        OnlineServerConfig invalid_config;
+        invalid_config.reactor.reload_signal = true;
+        auto invalid = OnlineServer::create(std::move(invalid_service), invalid_config);
+        CHECK(std::holds_alternative<std::error_code>(invalid));
+        CHECK(std::get<std::error_code>(invalid).value() == EINVAL);
     }
 
     std::cout << "ok\n";

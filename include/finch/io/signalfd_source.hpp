@@ -35,18 +35,21 @@ struct SignalFdDrainResult final {
     SignalFdDrainState state = SignalFdDrainState::failed; // 本次停止原因
     int signal_number = 0;                                // 首个 SIGINT/SIGTERM，0 表示尚无
     std::size_t records = 0;                              // 完整终止信号记录数
+    std::size_t reload_records = 0;                       // SIGUSR1 记录数，仅 include_reload 时计数，不表示停止
     std::error_code error;                                // 仅 failed 非空
 };
 
-// 当前线程以 SIG_BLOCK 加入 SIGINT/SIGTERM，不改变其他 mask 位或 disposition
-[[nodiscard]] std::error_code block_termination_signals() noexcept;
+// 当前线程以 SIG_BLOCK 加入 SIGINT/SIGTERM（include_reload 时加 SIGUSR1），不改变其他 mask 位或 disposition
+[[nodiscard]] std::error_code block_termination_signals(bool include_reload = false) noexcept;
 
-// 预检当前线程已屏蔽 SIGINT/SIGTERM，创建 NONBLOCK|CLOEXEC signalfd
-[[nodiscard]] FdResult create_termination_signalfd() noexcept;
+// 预检当前线程已屏蔽所管理信号，创建 NONBLOCK|CLOEXEC signalfd
+[[nodiscard]] FdResult create_termination_signalfd(bool include_reload = false) noexcept;
 
-// 有限读取完整 signalfd_siginfo，只接受 SIGINT/SIGTERM
+// 有限读取完整 signalfd_siginfo；SIGUSR1 仅在 include_reload 时接受，只计入 reload_records
 [[nodiscard]] SignalFdDrainResult drain_termination_signalfd(
-    int stable_fd, std::size_t max_attempts = signalfd_attempt_limit) noexcept;
+    int stable_fd,
+    std::size_t max_attempts = signalfd_attempt_limit,
+    bool include_reload = false) noexcept;
 
 } // namespace finch::io
 

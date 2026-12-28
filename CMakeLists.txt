@@ -64,6 +64,9 @@ add_library(finch_runtime
   src/protocol/frame_decoder.cc
   src/protocol/frame_codec.cc
   src/protocol/client.cc
+  src/cache/versioned_lru.cc
+  src/snapshot/manager.cc
+  src/snapshot/loader.cc
   src/concurrency/worker_pool.cc
   src/service/search_task.cc
   src/service/completion.cc
@@ -86,6 +89,7 @@ add_library(finch_runtime
   src/server/protocol_connection_core.cc
   src/server/online_server.cc
   src/server/server_settings.cc
+  src/server/snapshot_reloader.cc
 )
 target_include_directories(finch_runtime PUBLIC include)
 target_link_libraries(finch_runtime PUBLIC finch_core Threads::Threads PRIVATE finch_json)
@@ -145,6 +149,8 @@ finch_add_test(document document_store)
 finch_add_test(snapshot manifest)
 finch_add_test(snapshot writer)
 finch_add_test(snapshot reader)
+finch_add_test(snapshot manager)
+finch_add_test(snapshot loader)
 finch_add_test(io path_open)
 finch_add_test(observability logger)
 finch_add_test(observability server_metrics)
@@ -153,6 +159,7 @@ finch_add_test(observability log_settings)
 finch_add_test(protocol frame_decoder)
 finch_add_test(protocol frame_codec)
 finch_add_test(protocol client)
+finch_add_test(cache versioned_lru)
 finch_add_test(concurrency task_queue)
 finch_add_test(concurrency worker_pool)
 finch_add_test(service search_task)
@@ -175,7 +182,9 @@ finch_add_test(server search_job)
 finch_add_test(server protocol_connection_core)
 finch_add_test(server online_server)
 finch_add_test(server server_settings)
+finch_add_test(server snapshot_reloader)
 finch_add_test(server server_process)
+finch_add_test(server hot_reload)
 finch_add_test(cli network)
 
 add_executable(finch-indexer apps/indexer/main.cc apps/indexer/options.cc)
@@ -191,4 +200,5 @@ target_link_libraries(finch-server PRIVATE finch_runtime)
 target_compile_options(finch-server PRIVATE -Wall -Wextra -Wpedantic)
 
 add_dependencies(test_server_server_process finch-server finch-indexer)
+add_dependencies(test_server_hot_reload finch-server finch-indexer)
 add_dependencies(test_cli_network finch-cli)

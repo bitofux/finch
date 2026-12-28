@@ -10,6 +10,7 @@
 #include "../support/cppjieba_fixture.hpp"
 #include "finch/protocol/frame_decoder.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <variant>
@@ -42,7 +44,12 @@ using finch::index::IndexDocument;
 using finch::index::RecommendationDictionary;
 using finch::index::WeightedIndex;
 using finch::snapshot::sha256_bytes;
+using finch::snapshot::SnapshotLoadCompletion;
+using finch::snapshot::SnapshotLoadSubmit;
 using finch::snapshot::SnapshotMetadata;
+using finch::snapshot::SnapshotPublishResult;
+using finch::snapshot::SnapshotReadLimits;
+using finch::snapshot::SnapshotReader;
 using finch::snapshot::SnapshotWriteLimits;
 using finch::snapshot::write_snapshot;
 using finch::text::RecommendationFrequencies;
@@ -80,10 +87,12 @@ Fixture make_fixture() {
     return {std::move(records), std::move(weighted).value(), std::move(rec).value()};
 }
 
-SnapshotMetadata metadata(std::uint64_t version) {
+SnapshotMetadata metadata(std::uint64_t version,
+    const std::string &build_version = "test-build-1",
+    const std::string &search_config = "search-config") {
     return {SnapshotVersion{version},
-        "test-build-1",
-        {sha256_bytes("search-input").value(), sha256_bytes("search-config").value()},
+        build_version,
+        {sha256_bytes("search-input").value(), sha256_bytes(search_config).value()},
         {sha256_bytes("recommendation-input").value(),
             sha256_bytes("recommendation-config").value()}};
 }
@@ -106,15 +115,28 @@ struct TempParent {
     }
 };
 
-// 写出一个版本42的合法快照
-bool publish(TempParent &parent, std::uint64_t version = 42) {
+// 写出一个指定版本与构建标签的合法快照
+bool publish(TempParent &parent,
+    std::uint64_t version = 42,
+    const std::string &build_version = "test-build-1",
+    const std::string &search_config = "search-config") {
     auto fixture = make_fixture();
     return static_cast<bool>(write_snapshot(parent.root.string(),
         fixture.records,
         fixture.search,
         fixture.recommendation,
-        metadata(version),
+        metadata(version, build_version, search_config),
         write_limits));
+}
+
+// 与服务内部一致的快照读取预算
+SnapshotReadLimits read_limits() {
+    constexpr std::uint64_t mib = 1024U * 1024U;
+    const finch::index::LexiconLimits lexicon{10000000, 512 * mib, 4096, 1000000, 64 * mib};
+    return {{{16 * mib, 64 * mib}, 10000, 512 * mib, 1 * mib},
+        {65536, 512 * mib, 2048 * mib},
+        {lexicon, 10000, 1000000, 100000000, 10000},
+        {lexicon, 10000, 100000000, 1000000, 10000000}};
 }
 
 SearchServiceConfig base_config(const TempParent &parent) {
@@ -181,6 +203,30 @@ int main() {
         c = base_config(parent);
         c.resource_bytes = 16U * 1024U * 1024U + 1;
         expect_config_error(c);
+
+        auto expect_cache_error = [&](SearchServiceConfig config) {
+            auto result = SearchService::create(std::move(config));
+            CHECK(!result && result.error().context == "service.cache_config");
+        };
+        c = base_config(parent);
+        c.cache.capacity = 4097;
+        expect_cache_error(c);
+        c = base_config(parent);
+        c.cache.bytes = 0;
+        expect_cache_error(c);
+        c = base_config(parent);
+        c.cache.bytes = 64U * 1024U * 1024U + 1;
+        expect_cache_error(c);
+        c = base_config(parent);
+        c.cache.max_value_bytes = 0;
+        expect_cache_error(c);
+        c = base_config(parent);
+        c.cache.max_value_bytes = 1024U * 1024U + 1;
+        expect_cache_error(c);
+        c = base_config(parent);
+        c.cache.bytes = 1024;
+        c.cache.max_value_bytes = 2048;
+        expect_cache_error(c);
     }
 
     // 2. 英文服务：装载快照与默认管线
@@ -191,7 +237,7 @@ int main() {
         CHECK(created);
         const auto &service = *created.value();
         CHECK(service.index_version() == 42);
-        CHECK(service.snapshot().manifest()->build_version == "test-build-1");
+        CHECK(service.current_snapshot()->manifest()->build_version == "test-build-1");
         CHECK(service.config().max_k == 100);
         CHECK(service.pipeline().analyze(
             "blue red", {{64, 64}, {64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64}}));
@@ -334,6 +380,203 @@ int main() {
         auto output_task = make_task(MessageType::search_request, R"({"query":"blue"})");
         CHECK(output_service.value()->execute(output_task)
               == SearchServiceResult{ErrorStatus::resource_limit});
+    }
+
+    // 9. 缓存：默认关闭；启用后相同请求命中，参数与业务域隔离，错误不缓存
+    {
+        TempParent parent;
+        CHECK(publish(parent));
+        auto task = make_task(MessageType::search_request, R"({"query":"blue"})");
+
+        auto disabled = SearchService::create(base_config(parent));
+        CHECK(disabled);
+        CacheObservation observation = CacheObservation::not_checked;
+        std::optional<std::uint64_t> version;
+        auto first = disabled.value()->execute(task, &observation, &version);
+        CHECK(std::holds_alternative<std::string>(first));
+        CHECK(observation == CacheObservation::disabled && version == 42);
+        auto second = disabled.value()->execute(task);
+        CHECK(std::holds_alternative<std::string>(second) && first == second);
+        const auto off = disabled.value()->cache_stats();
+        CHECK(off.hits == 0 && off.misses == 0 && off.entries == 0 && off.bytes == 0);
+
+        auto config = base_config(parent);
+        config.cache.capacity = 4;
+        auto enabled = SearchService::create(config);
+        CHECK(enabled);
+        const auto &service = *enabled.value();
+        observation = CacheObservation::not_checked;
+        version.reset();
+        auto miss = service.execute(task, &observation, &version);
+        CHECK(std::holds_alternative<std::string>(miss));
+        CHECK(observation == CacheObservation::miss && version == 42);
+        auto stats = service.cache_stats();
+        CHECK(stats.hits == 0 && stats.misses == 1 && stats.entries == 1 && stats.bytes > 0);
+
+        observation = CacheObservation::not_checked;
+        auto hit = service.execute(task, &observation);
+        CHECK(std::holds_alternative<std::string>(hit) && hit == miss);
+        CHECK(observation == CacheObservation::hit);
+        stats = service.cache_stats();
+        CHECK(stats.hits == 1 && stats.misses == 1 && stats.entries == 1);
+
+        auto different = make_task(MessageType::search_request, R"({"query":"blue","top_k":1})");
+        auto other = service.execute(different);
+        CHECK(std::holds_alternative<std::string>(other));
+        stats = service.cache_stats();
+        CHECK(stats.hits == 1 && stats.misses == 2 && stats.entries == 2);
+
+        auto suggest = make_task(MessageType::suggest_request, R"({"key":"blue"})");
+        auto s1 = service.execute(suggest);
+        CHECK(std::holds_alternative<std::string>(s1));
+        stats = service.cache_stats();
+        CHECK(stats.misses == 3 && stats.entries == 3);
+        auto s2 = service.execute(suggest);
+        CHECK(std::holds_alternative<std::string>(s2) && s2 == s1);
+        stats = service.cache_stats();
+        CHECK(stats.hits == 2 && stats.misses == 3 && stats.entries == 3);
+
+        auto bad = make_task(MessageType::search_request, R"({"query":"blue","top_k":0})");
+        observation = CacheObservation::hit;
+        version.reset();
+        CHECK(service.execute(bad, &observation, &version)
+              == SearchServiceResult{ErrorStatus::invalid_request});
+        CHECK(observation == CacheObservation::not_checked && version == 42);
+        stats = service.cache_stats();
+        CHECK(stats.hits == 2 && stats.misses == 3 && stats.entries == 3);
+
+        // 有效输出上限由 config.output_bytes 与 task.body_limit() 取小值，不同上限不能共键
+        auto bounded = service.execute(
+            make_task(MessageType::search_request, R"({"query":"blue"})", 40), &observation);
+        CHECK(bounded == SearchServiceResult{ErrorStatus::resource_limit});
+        CHECK(observation == CacheObservation::miss);
+        stats = service.cache_stats();
+        CHECK(stats.hits == 2 && stats.misses == 4 && stats.entries == 3);
+
+        auto cached_output = base_config(parent);
+        cached_output.output_bytes = 32;
+        cached_output.cache.capacity = 4;
+        auto failing = SearchService::create(cached_output);
+        CHECK(failing);
+        CHECK(failing.value()->execute(task) == SearchServiceResult{ErrorStatus::resource_limit});
+        const auto failed = failing.value()->cache_stats();
+        CHECK(failed.misses == 1 && failed.entries == 0 && failed.bytes == 0);
+    }
+
+    // 10. 缓存键隔离版本与同版本不同清单；发布新快照后未命中，回滚旧句柄可命中
+    {
+        TempParent parent;
+        CHECK(publish(parent));
+        auto config = base_config(parent);
+        config.cache.capacity = 8;
+        auto created = SearchService::create(config);
+        CHECK(created);
+        auto &service = *created.value();
+        const auto initial = service.current_snapshot();
+        auto task = make_task(MessageType::search_request, R"({"query":"blue"})");
+        auto before = service.execute(task);
+        CHECK(std::holds_alternative<std::string>(before));
+        CHECK(std::get<std::string>(before).find("\"snapshot_version\":\"42\"")
+              != std::string::npos);
+        CHECK(std::get<std::string>(before).find("\"build_version\":\"test-build-1\"")
+              != std::string::npos);
+        auto stats = service.cache_stats();
+        CHECK(stats.misses == 1 && stats.entries == 1);
+
+        TempParent same_version;
+        CHECK(publish(same_version, 42, "test-build-2"));
+        auto opened =
+            SnapshotReader::open(same_version.root.string(), SnapshotVersion{42}, read_limits());
+        CHECK(opened);
+        auto candidate = std::make_shared<const SnapshotReader>(std::move(opened).value());
+        CHECK(service.publish_candidate(candidate) == SnapshotPublishResult::published);
+        CHECK(service.index_version() == 42);
+        auto after = service.execute(task);
+        CHECK(std::holds_alternative<std::string>(after));
+        CHECK(std::get<std::string>(after).find("\"build_version\":\"test-build-2\"")
+              != std::string::npos);
+        stats = service.cache_stats();
+        CHECK(stats.hits == 0 && stats.misses == 2 && stats.entries == 2);
+
+        TempParent newer;
+        CHECK(publish(newer, 43, "test-build-3"));
+        auto opened_newer =
+            SnapshotReader::open(newer.root.string(), SnapshotVersion{43}, read_limits());
+        CHECK(opened_newer);
+        auto candidate_newer =
+            std::make_shared<const SnapshotReader>(std::move(opened_newer).value());
+        CHECK(service.publish_candidate(candidate_newer) == SnapshotPublishResult::published);
+        CHECK(service.index_version() == 43);
+        auto v43 = service.execute(task);
+        CHECK(std::holds_alternative<std::string>(v43));
+        CHECK(std::get<std::string>(v43).find("\"snapshot_version\":\"43\"")
+              != std::string::npos);
+        stats = service.cache_stats();
+        CHECK(stats.misses == 3 && stats.entries == 3);
+
+        CHECK(service.publish_candidate(initial) == SnapshotPublishResult::published);
+        CHECK(service.index_version() == 42);
+        auto rolled_back = service.execute(task);
+        CHECK(std::holds_alternative<std::string>(rolled_back) && rolled_back == before);
+        stats = service.cache_stats();
+        CHECK(stats.hits == 1 && stats.misses == 3 && stats.entries == 3);
+    }
+
+    // 11. G5 候选请求、相容检查、后台加载与停止
+    {
+        TempParent parent;
+        CHECK(publish(parent, 42));
+        CHECK(publish(parent, 43, "test-build-2"));
+        CHECK(publish(parent, 44, "test-build-3", "different-search-config"));
+        auto created = SearchService::create(base_config(parent));
+        CHECK(created);
+        auto &service = *created.value();
+        CHECK(service.index_version() == 42);
+        CHECK(!service.take_loaded_candidate());
+        CHECK(!service.compatible(nullptr));
+
+        const auto request43 = service.candidate_request(43);
+        CHECK(request43);
+        CHECK(request43.value().parent_path == parent.root.string());
+        CHECK(request43.value().version == SnapshotVersion{43});
+        CHECK(service.try_load_candidate(request43.value()) == SnapshotLoadSubmit::accepted);
+        CHECK(service.try_load_candidate(request43.value()) == SnapshotLoadSubmit::busy);
+        SnapshotLoadCompletion done;
+        for (int i = 0; i < 5000; ++i) {
+            if (auto result = service.take_loaded_candidate()) {
+                done = std::move(*result);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(done.requested_version == 43);
+        CHECK(done.report && !done.exception && done.report->outcome);
+        const auto candidate43 = done.report->outcome.value();
+        CHECK(service.compatible(candidate43));
+        CHECK(service.current_snapshot()->manifest()->snapshot == SnapshotVersion{42});
+
+        const auto request44 = service.candidate_request(44);
+        CHECK(request44);
+        CHECK(service.try_load_candidate(request44.value()) == SnapshotLoadSubmit::accepted);
+        SnapshotLoadCompletion incompatible;
+        for (int i = 0; i < 5000; ++i) {
+            if (auto result = service.take_loaded_candidate()) {
+                incompatible = std::move(*result);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(incompatible.report && incompatible.report->outcome);
+        CHECK(!service.compatible(incompatible.report->outcome.value()));
+
+        service.stop_loading();
+        service.stop_loading();
+        CHECK(service.try_load_candidate(request43.value()) == SnapshotLoadSubmit::stopped);
+        CHECK(!service.take_loaded_candidate());
+        CHECK(service.current_snapshot()->manifest()->snapshot == SnapshotVersion{42});
+        const auto info = service.server_info();
+        CHECK(info.find("\"snapshot_version\":\"42\"") != std::string::npos);
+        CHECK(info.find("\"cache_enabled\":false") != std::string::npos);
     }
 
     std::cout << "ok\n";
