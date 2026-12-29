@@ -32,6 +32,10 @@ std::string_view Buffer::readable_view() const noexcept {
 }
 
 bool Buffer::append(std::string_view bytes) {
+    // 空追加直接成功：尚未分配存储时不能把空指针交给 memmove
+    if (bytes.empty()) {
+        return true;
+    }
     const auto readable = readable_bytes();
 
     // 先使用减法判断上限，避免可读长度与追加长度相加溢出

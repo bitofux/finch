@@ -84,7 +84,7 @@ int main() {
     CHECK(reject("GET /a HTTP/1.1\rHost: x\r\n\r\n") == "http.syntax");
     CHECK(reject(get("/a", "X: a\nb\r\n")) == "http.syntax"); // 头部值内的裸LF
     CHECK(reject(get("/a", "X: a\rb\r\n")) == "http.syntax"); // 头部值内的裸CR
-    CHECK(reject(std::string("GET /a HTTP/1.1\r\nX: a\0b\r\n\r\n", 30)) == "http.syntax");
+    CHECK(reject(std::string("GET /a HTTP/1.1\r\nX: a\0b\r\n\r\n", 27)) == "http.syntax");
     CHECK(reject("GET /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\n\r\n") == "http.syntax");
     CHECK(reject("GET /a HTTP/1.1\r\nHost: x\r\n") == "http.syntax");
     CHECK(reject_status("http.method") == 405);

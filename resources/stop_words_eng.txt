@@ -509,7 +509,6 @@ q
 quite
 r
 rather
-re
 ready
 really
 recent

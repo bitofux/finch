@@ -112,6 +112,11 @@ add_executable(finch-gateway apps/gateway/main.cc)
 target_link_libraries(finch-gateway PRIVATE finch_gateway)
 target_compile_options(finch-gateway PRIVATE -Wall -Wextra -Wpedantic)
 
+# finch-loadgen：性能基准的闭环发生器
+add_executable(finch-loadgen tools/bench/loadgen.cc)
+target_link_libraries(finch-loadgen PRIVATE finch_runtime finch_json)
+target_compile_options(finch-loadgen PRIVATE -Wall -Wextra -Wpedantic)
+
 enable_testing()
 add_executable(test_hello tests/test_hello.cc)
 target_link_libraries(test_hello PRIVATE finch_core)
@@ -234,3 +239,25 @@ add_dependencies(test_server_server_process finch-server finch-indexer)
 add_dependencies(test_server_hot_reload finch-server finch-indexer)
 add_dependencies(test_document_indexer_base_url finch-indexer finch-cli)
 add_dependencies(test_cli_network finch-cli)
+
+# 评测脚本的纯函数测试；没有 Python3 时跳过
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME tools.eval_search
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/test_eval_search.py)
+  add_test(NAME tools.smoke
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/test_smoke.py)
+  # 基准链路冒烟：极短窗口，只验证三条路径无错误，不产生性能结论
+  # ASan 构建改用 english 分词和英文查询
+  set(finch_bench_smoke_extra "")
+  if(CMAKE_CXX_FLAGS MATCHES "fsanitize=[a-z,]*address")
+    set(finch_bench_smoke_extra --tokenizer english
+      --queries ${CMAKE_SOURCE_DIR}/tools/smoke-queries-en.json)
+  endif()
+  add_test(NAME tools.benchmark_smoke
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tools/benchmark.py
+      --build-dir ${CMAKE_BINARY_DIR} --corpus ${CMAKE_SOURCE_DIR}/tests/data
+      --seconds 0.2 --repeats 1 --concurrency 2 --max-connections 200 ${finch_bench_smoke_extra}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  set_tests_properties(tools.benchmark_smoke PROPERTIES TIMEOUT 120)
+endif()

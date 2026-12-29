@@ -312,6 +312,7 @@ int main() {
         GatewayContext context;
         configure(context, backend.port);
         context.config.write_timeout_ms = 200;
+        context.config.backend_timeout_ms = 120000; // ASan 下收取并校验 1 MB 响应很慢
         Pair pair;
         send_all(pair.client.get(), get("/api/search?q=x"));
         const auto start = std::chrono::steady_clock::now();
@@ -319,7 +320,8 @@ int main() {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count();
         CHECK(record.outcome == Outcome::write_failed);
-        CHECK(elapsed < 1500);
+        // 只约束写阶段：总耗时减去访问后端的时间
+        CHECK(elapsed - static_cast<long long>(record.backend_us / 1000) < 1500);
     }
 
     // 8. 作为 WorkerTask 在真实线程池中运行，回调收到每条记录

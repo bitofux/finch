@@ -36,6 +36,13 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using finch::io::UniqueFd;
 
+// ASan 下装载 jieba 词典要数分钟，该构建改用 english 分词并跳过中文断言
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool use_jieba = false;
+#else
+constexpr bool use_jieba = true;
+#endif
+
 void pause_ms(int ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
@@ -232,11 +239,13 @@ int main() {
     write_file(corpus / "c.txt", "unrelated notes about compilers and linkers\n");
 
     const auto build = [&](const std::string &version) {
-        Process process(indexer,
-            {"--output", snapshots.string(), "--version", version, "--build-version", "e2e",
-                "--input", corpus.string(), "--base-url", "http://h/docs/", "--tokenizer", "cppjieba",
-                "--cppjieba-dictionary", words, "--cppjieba-model", model},
-            err);
+        std::vector<std::string> args{"--output", snapshots.string(), "--version", version,
+            "--build-version", "e2e", "--input", corpus.string(), "--base-url", "http://h/docs/",
+            "--tokenizer", use_jieba ? "cppjieba" : "english"};
+        if (use_jieba) {
+            args.insert(args.end(), {"--cppjieba-dictionary", words, "--cppjieba-model", model});
+        }
+        Process process(indexer, args, err);
         CHECK(process.wait_exit() == 0);
     };
     build("1");
@@ -252,10 +261,13 @@ int main() {
     const auto control = temp.root / "version";
     write_file(control, "1\n");
     const auto server_args = [&](const std::string &version, std::uint16_t port) {
-        return std::vector<std::string>{"--snapshot", snapshots.string(), "--version", version,
-            "--version-file", control.string(), "--tokenizer", "cppjieba", "--dictionary", words,
-            "--model", model, "--log-level", "off", "--port", std::to_string(port),
-            "--reuse-address", "on"};
+        std::vector<std::string> args{"--snapshot", snapshots.string(), "--version", version,
+            "--version-file", control.string(), "--tokenizer", use_jieba ? "cppjieba" : "english",
+            "--log-level", "off", "--port", std::to_string(port), "--reuse-address", "on"};
+        if (use_jieba) {
+            args.insert(args.end(), {"--dictionary", words, "--model", model});
+        }
+        return args;
     };
     auto server = std::make_unique<Process>(server_bin, server_args("1", 0), err);
     const auto backend = server->port();
@@ -277,10 +289,12 @@ int main() {
         CHECK(contains(english.body, R"("url":"http://h/docs/a.txt")"));
         CHECK(contains(english.body, "<mark>walrus</mark>"));
         CHECK(contains(english.head, "X-Request-Id: e2e-rid\r\n"));
-        const auto chinese = http(port, "/api/search?q=%E5%9B%BE%E4%B9%A6%E9%A6%86"); // 图书馆
-        CHECK(chinese.status == 200);
-        CHECK(contains(chinese.body, R"("url":"http://h/docs/%E4%B8%AD%20%E6%96%87.txt")"));
-        CHECK(contains(chinese.body, "<mark>图书馆</mark>"));
+        if (use_jieba) {
+            const auto chinese = http(port, "/api/search?q=%E5%9B%BE%E4%B9%A6%E9%A6%86"); // 图书馆
+            CHECK(chinese.status == 200);
+            CHECK(contains(chinese.body, R"("url":"http://h/docs/%E4%B8%AD%20%E6%96%87.txt")"));
+            CHECK(contains(chinese.body, "<mark>图书馆</mark>"));
+        }
         const auto suggest = http(port, "/api/suggest?key=walru");
         CHECK(suggest.status == 200 && contains(suggest.body, R"("term":"walrus")"));
     }

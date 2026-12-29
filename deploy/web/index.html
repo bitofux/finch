@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finch 文档检索</title>
+<style>
+  body { font: 15px/1.6 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 24px 16px; color: #1d2330; background: #fff; }
+  h1 { font-size: 22px; margin: 0 0 12px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input[type=search] { flex: 1 1 260px; padding: 8px 10px; font: inherit; }
+  select, button { padding: 8px 10px; font: inherit; }
+  #status, .meta { color: #667085; font-size: 13px; }
+  article { border-top: 1px solid #e4e7ec; padding: 12px 0; overflow-wrap: anywhere; }
+  article a { font-size: 17px; }
+  article p { margin: 4px 0; white-space: pre-wrap; }
+  mark { background: #ffe58a; }
+  #suggest button { margin-right: 6px; }
+</style>
+</head>
+<body>
+<h1>Finch 文档检索</h1>
+<form id="form">
+  <input type="search" id="q" maxlength="200" placeholder="输入关键词" autocomplete="off" required>
+  <select id="mode" title="匹配方式">
+    <option value="or">任一词</option>
+    <option value="and">全部词</option>
+  </select>
+  <select id="top_k" title="返回条数">
+    <option>5</option>
+    <option selected>10</option>
+    <option>20</option>
+  </select>
+  <button>搜索</button>
+</form>
+<p id="status"></p>
+<p id="suggest"></p>
+<div id="results"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const messages = {
+  400: "查询内容或参数不合法",
+  413: "结果超出上限，请缩小范围或减少条数",
+  502: "搜索服务暂时不可用",
+  503: "当前请求过多，请稍后重试",
+  504: "搜索超时，请稍后重试",
+};
+let latest = 0; // 只渲染最后一次请求的结果
+
+async function api(path, params) {
+  const response = await fetch(path + "?" + new URLSearchParams(params));
+  if (!response.ok) throw new Error(messages[response.status] || "请求失败（" + response.status + "）");
+  return response.json();
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+// 标题为空时用链接里的文件名
+function titleOf(hit) {
+  if (hit.title) return hit.title;
+  const name = (hit.url || "").split("/").pop();
+  try { return decodeURIComponent(name) || "（无标题）"; } catch { return name; }
+}
+
+function render(hit) {
+  const article = element("article");
+  const linked = /^https?:\/\//.test(hit.url || "");
+  const title = element(linked ? "a" : "strong", titleOf(hit));
+  if (linked) { title.href = hit.url; title.target = "_blank"; title.rel = "noopener noreferrer"; }
+  const summary = element("p");
+  // summary.html 由服务端转义，只含固定的 <mark> 标签；其他字段一律按文本写入
+  summary.innerHTML = hit.summary.html;
+  article.append(title, summary, element("div", "得分 " + Number(hit.score).toFixed(4), "meta"));
+  return article;
+}
+
+async function suggest(q, ticket) {
+  const data = await api("/api/suggest", { key: q, top_k: 5, normalize_key: true });
+  if (ticket !== latest) return;
+  // 只提示编辑距离不超过 2 的词，更远的多半无关
+  const terms = data.results.filter(item => item.distance > 0 && item.distance <= 2).map(item => item.term);
+  if (terms.length === 0) return;
+  $("suggest").append("你是不是要找：");
+  for (const term of terms) {
+    const button = element("button", term);
+    button.type = "button";
+    button.addEventListener("click", () => { $("q").value = term; submit(); });
+    $("suggest").append(button);
+  }
+}
+
+async function search() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  const ticket = ++latest;
+  $("status").textContent = "搜索中…";
+  $("suggest").textContent = "";
+  $("results").textContent = "";
+  try {
+    const data = await api("/api/search", { q, mode: $("mode").value, top_k: $("top_k").value });
+    if (ticket !== latest) return;
+    $("status").textContent = "快照版本 " + data.snapshot_version + " · " + data.results.length + " 条结果";
+    $("results").append(...data.results.map(render));
+    if (data.results.length === 0) await suggest(q, ticket).catch(() => {});
+  } catch (error) {
+    if (ticket !== latest) return;
+    $("status").textContent = error instanceof TypeError ? "无法连接服务器" : error.message;
+  }
+}
+
+// 查询放在 # 之后：刷新和分享可用，且不会发给服务器或进入访问日志
+function submit() {
+  const hash = "#" + new URLSearchParams({ q: $("q").value, mode: $("mode").value, top_k: $("top_k").value });
+  if (location.hash === hash) search();
+  else location.hash = hash;
+}
+
+function restore() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (!params.get("q")) return;
+  $("q").value = params.get("q");
+  if (params.get("mode") === "and" || params.get("mode") === "or") $("mode").value = params.get("mode");
+  if (["5", "10", "20"].includes(params.get("top_k"))) $("top_k").value = params.get("top_k");
+  search();
+}
+
+$("form").addEventListener("submit", event => { event.preventDefault(); submit(); });
+window.addEventListener("hashchange", restore);
+restore();
+</script>
+</body>
+</html>

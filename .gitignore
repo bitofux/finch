@@ -66,4 +66,4 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
-deploy/
+# deploy/

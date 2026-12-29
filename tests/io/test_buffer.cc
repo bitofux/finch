@@ -76,6 +76,14 @@ int main() {
         CHECK(buffer.capacity() >= expected.size());
     }
 
+    // 从未分配存储的 Buffer 追加空串（UBSan 下检查不把空指针交给 memmove）
+    {
+        Buffer buffer(16);
+        CHECK(buffer.append(""));
+        CHECK(buffer.readable_bytes() == 0 && buffer.capacity() == 0);
+        CHECK(buffer.append("ab") && buffer.append("") && buffer.readable_view() == "ab");
+    }
+
     std::cout << "ok\n";
     return 0;
 }
